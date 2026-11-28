@@ -3,6 +3,7 @@ import { assignmentCsv } from "@/lib/dashboard";
 import { isArtifactKind } from "@/core/artifact";
 import { artifactCsv } from "@/lib/artifact-dashboard";
 import { grammarCsv } from "@/lib/grammar-dashboard";
+import { readAloudCsv } from "@/lib/readaloud";
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getSession();
@@ -12,7 +13,9 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   if (!owned) return new Response("not found", { status: 404 });
   const kind = owned.assignment.kind;
   const csv =
-    isArtifactKind(kind)
+    kind === "read-aloud"
+      ? await readAloudCsv(id, owned.klass.id)
+      : isArtifactKind(kind)
       ? await artifactCsv(id, owned.klass.id, kind)
       : kind === "grammar" || kind === "reading" || kind === "media" || kind === "literature" || kind === "listening"
       ? await grammarCsv(id, owned.klass.id, owned.assignment.activityId, kind)

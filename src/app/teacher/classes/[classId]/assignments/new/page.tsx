@@ -12,6 +12,7 @@ import { literatureActivitiesForGrade } from "@/core/literature";
 import { listeningActivitiesForGrade } from "@/core/listening";
 import { artifactActivitiesForGrade } from "@/core/artifact";
 import { presentationStandardCode } from "@/core/speaking";
+import { READ_ALOUD_PASSAGES, READ_ALOUD_STANDARD, readAloudBandOfGrade } from "@/core/readaloud";
 import { NewAssignmentForm } from "./NewAssignmentForm";
 
 export default async function NewAssignment({ params }: { params: Promise<{ classId: string }> }) {
@@ -51,6 +52,17 @@ export default async function NewAssignment({ params }: { params: Promise<{ clas
     standardCode: x.kind === "presentation" ? presentationStandardCode(klass.grade) : x.standardCode,
     statement: getStandard(x.kind === "presentation" ? presentationStandardCode(klass.grade) : x.standardCode)?.statement ?? "",
   }));
+  const band = readAloudBandOfGrade(klass.grade);
+  const readAloud = {
+    enabled: klass.readAloudEnabledAt !== null,
+    band,
+    standardCode: READ_ALOUD_STANDARD[band],
+    statement: getStandard(READ_ALOUD_STANDARD[band])?.statement ?? "",
+    // 학급 학년대 글이 먼저 오고, 다른 학년대 글도 고를 수 있다.
+    passages: [...READ_ALOUD_PASSAGES]
+      .sort((a, b) => Number(b.gradeBand === band) - Number(a.gradeBand === band))
+      .map((p) => ({ id: p.id, title: p.title, gradeBand: p.gradeBand, eojeolCount: p.eojeolCount, sameBand: p.gradeBand === band })),
+  };
   return (
     <>
       <TeacherHeader
@@ -62,7 +74,7 @@ export default async function NewAssignment({ params }: { params: Promise<{ clas
       />
       <main className="mx-auto max-w-3xl px-4 py-8">
         <h1 className="mb-6 text-2xl font-bold">과제 만들기</h1>
-        <NewAssignmentForm classId={classId} genres={genres} activities={activities} readingActivities={readingActivities} mediaActivities={mediaActivities} literatureActivities={literatureActivities} listeningActivities={listeningActivities} artifactActivities={artifactActivities} />
+        <NewAssignmentForm classId={classId} genres={genres} activities={activities} readingActivities={readingActivities} mediaActivities={mediaActivities} literatureActivities={literatureActivities} listeningActivities={listeningActivities} artifactActivities={artifactActivities} readAloud={readAloud} />
       </main>
     </>
   );

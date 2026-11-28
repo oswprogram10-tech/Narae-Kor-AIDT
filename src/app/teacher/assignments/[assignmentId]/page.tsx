@@ -9,6 +9,8 @@ import { getGenre } from "@/core/data/genres";
 import { assignableProviders } from "@/lib/coach";
 import { PROVIDER_IDS, PROVIDER_LABELS } from "@/core/providers";
 import { LiveStatus } from "./LiveStatus";
+import { ReadAloudTeacher } from "./ReadAloudStatus";
+import { readAloudStatus } from "@/lib/readaloud";
 import { GrammarStatus } from "./GrammarStatus";
 import { getActivity } from "@/core/grammar";
 import { findActivity } from "@/lib/activities";
@@ -27,9 +29,11 @@ export default async function AssignmentDashboard({ params }: { params: Promise<
   const [teacher] = await db.select().from(schema.teachers).where(eq(schema.teachers.id, teacherId));
   const isArtifact = isArtifactKind(a.kind);
   const aStatus = isArtifact ? await artifactStatus(id, klass.id, a.kind as ArtifactKind) : null;
+  const isReadAloud = a.kind === "read-aloud";
+  const raStatus = isReadAloud ? await readAloudStatus(id, klass.id) : null;
   const isGrammar = a.kind === "grammar" || a.kind === "reading" || a.kind === "media" || a.kind === "literature" || a.kind === "listening" || isArtifact;
-  const rows = isGrammar ? [] : await assignmentStatus(id, klass.id);
-  const gStatus = isGrammar && !isArtifact ? await grammarStatus(id, klass.id, a.activityId, a.kind === "reading" || a.kind === "media" || a.kind === "literature" || a.kind === "listening" ? a.kind : "grammar") : null;
+  const rows = isGrammar || isReadAloud ? [] : await assignmentStatus(id, klass.id);
+  const gStatus = isGrammar && !isArtifact && !isReadAloud ? await grammarStatus(id, klass.id, a.activityId, a.kind === "reading" || a.kind === "media" || a.kind === "literature" || a.kind === "listening" ? a.kind : "grammar") : null;
   const available = assignableProviders();
 
   return (
@@ -47,6 +51,8 @@ export default async function AssignmentDashboard({ params }: { params: Promise<
             <div className="text-sm text-stone-500">
               {isArtifact
                 ? (artifactActivity(a.kind)?.title ?? "제작 활동")
+                : isReadAloud
+                ? "낭독 연습"
                 : a.kind === "reading" || a.kind === "media" || a.kind === "literature" || a.kind === "listening"
                 ? (findActivity(a.activityId ?? "")?.title ?? (a.kind === "media" ? "매체 활동" : a.kind === "literature" ? "문학 활동" : a.kind === "listening" ? "듣기 활동" : "읽기 활동"))
                 : isGrammar
@@ -57,7 +63,7 @@ export default async function AssignmentDashboard({ params }: { params: Promise<
             <p className="mt-1 max-w-2xl text-stone-600">{a.kind === "debate" ? `논제: ${a.prompt}` : a.prompt}</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            {!isGrammar && (
+            {!isGrammar && !isReadAloud && (
               <form action={setCoachEnabled.bind(null, id, !a.coachEnabled)}>
                 <button className="btn-ghost text-sm">{a.coachEnabled ? "🤖 코치 끄기" : "🤖 코치 켜기"}</button>
               </form>
@@ -69,7 +75,7 @@ export default async function AssignmentDashboard({ params }: { params: Promise<
           </div>
         </div>
         {/* key: 저장 후 새 값으로 다시 그려서, 제출 뒤 폼 초기화로 예전 값이 보이는 문제를 막는다 */}
-        {!isGrammar && (
+        {!isGrammar && !isReadAloud && (
         <form key={a.coachProvider} action={setCoachProvider.bind(null, id)} className="flex flex-wrap items-center gap-2 text-sm">
           <label htmlFor="coachProvider" className="text-stone-600">코치 AI</label>
           <select id="coachProvider" name="coachProvider" defaultValue={a.coachProvider} className="input w-auto py-1.5 text-sm">
@@ -87,7 +93,9 @@ export default async function AssignmentDashboard({ params }: { params: Promise<
           </span>
         </form>
         )}
-        {aStatus ? (
+        {raStatus ? (
+          <ReadAloudTeacher assignmentId={id} status={raStatus} />
+        ) : aStatus ? (
           a.kind === "cardnews" ? <CardnewsTeacher status={aStatus} /> : a.kind === "impression" ? <ImpressionTeacher status={aStatus} /> : a.kind === "debate" ? <DebateTeacher status={aStatus} /> : a.kind === "interview" ? <InterviewTeacher status={aStatus} /> : a.kind === "presentation" ? <PresentationTeacher status={aStatus} /> : <DiaryTeacher status={aStatus} />
         ) : gStatus ? (
           <GrammarStatus assignmentId={id} initial={gStatus} />

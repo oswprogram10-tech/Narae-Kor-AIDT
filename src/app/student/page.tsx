@@ -35,6 +35,7 @@ export default async function StudentHome() {
       if (sum.total > 0 && sum.solved === sum.total) return "완료 ✓";
       return sum.solved === 0 ? "시작하기" : `${sum.solved}/${sum.total} 문제`;
     }
+    if (a.kind === "read-aloud") return "낭독하기";
     if (isArtifactKind(a.kind)) {
       if (!s) return "시작하기";
       if ((a.kind === "cardnews" || a.kind === "impression" || a.kind === "debate") && s.shareApproved) return "공유됨 ✓";

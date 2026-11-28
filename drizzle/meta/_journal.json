@@ -43,6 +43,13 @@
       "when": 1794195632740,
       "tag": "0005_early_shaman",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795902714789,
+      "tag": "0006_nosy_zombie",
+      "breakpoints": true
     }
   ]
 }

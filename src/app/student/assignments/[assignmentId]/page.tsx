@@ -40,6 +40,16 @@ export default async function StudentAssignment({ params }: { params: Promise<{ 
     );
   }
   const db = await getDb();
+  if (assignment.kind === "read-aloud") {
+    // 임시 자리 표시: 낭독 화면(녹음·결과·대체 활동)은 다음 작업에서 이 자리로 들어온다.
+    return (
+      <main className="mx-auto max-w-md px-4 py-16 text-center">
+        <h1 className="mb-3 text-xl font-bold">{assignment.title}</h1>
+        <p className="card">낭독 화면은 곧 열려요.</p>
+        <Link href="/student" className="mt-4 inline-block underline">목록으로</Link>
+      </main>
+    );
+  }
   if (isArtifactKind(assignment.kind)) {
     const art = storedArtifact(submission, assignment.kind);
     if (art.kind === "cardnews") {

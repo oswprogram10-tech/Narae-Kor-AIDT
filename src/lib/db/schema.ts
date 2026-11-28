@@ -4,6 +4,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  real,
   serial,
   text,
   timestamp,
@@ -29,6 +30,8 @@ export const classes = pgTable("classes", {
   name: text("name").notNull(),
   grade: integer("grade").notNull(),
   joinCode: text("join_code").notNull().unique(),
+  // 낭독 기능을 켠 시각(null = 꺼짐). 켤 때 학교장 승인·보호자 동의 확인을 받는다.
+  readAloudEnabledAt: timestamp("read_aloud_enabled_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -40,6 +43,8 @@ export const students = pgTable(
     number: integer("number").notNull(),
     nickname: text("nickname").notNull(),
     pinHash: text("pin_hash").notNull(),
+    // 낭독 녹음 동의(교사가 학생별로 표시). 동의하지 않은 학생은 녹음 없는 대체 활동을 한다.
+    readAloudConsent: boolean("read_aloud_consent").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [uniqueIndex("students_class_number").on(t.classId, t.number)],
@@ -50,10 +55,10 @@ export const assignments = pgTable("assignments", {
   classId: integer("class_id").notNull().references(() => classes.id, { onDelete: "cascade" }),
   title: text("title").notNull(),
   // writing(글쓰기) | grammar(문법·어휘 활동) | reading(읽기 활동) | media(매체 활동, 읽기 화면 재사용) | literature(문학 활동, 읽기 화면 재사용) | listening(듣기 활동, 읽기 화면 재사용)
-  // | cardnews(카드뉴스 만들기) | media-diary(매체 이용 성찰 일지) | impression(인상적인 부분 나누기) | debate(토론 준비) | interview(면담 질문지) | presentation(발표 준비).
+  // | cardnews(카드뉴스 만들기) | media-diary(매체 이용 성찰 일지) | impression(인상적인 부분 나누기) | debate(토론 준비) | interview(면담 질문지) | presentation(발표 준비) | read-aloud(낭독 유창성).
   // grammar·reading·media·literature·listening이면 activityId에 활동 id를 둔다. 제작물 종류는 활동 id 없이 제출물의 artifact에 저장한다.
   // debate이면 prompt에 논제를 둔다.
-  kind: text("kind").$type<"writing" | "grammar" | "reading" | "media" | "literature" | "listening" | "cardnews" | "media-diary" | "impression" | "debate" | "interview" | "presentation">().notNull().default("writing"),
+  kind: text("kind").$type<"writing" | "grammar" | "reading" | "media" | "literature" | "listening" | "cardnews" | "media-diary" | "impression" | "debate" | "interview" | "presentation" | "read-aloud">().notNull().default("writing"),
   activityId: text("activity_id"),
   genreId: text("genre_id").notNull(),
   standardCodes: jsonb("standard_codes").$type<string[]>().notNull(),
@@ -199,4 +204,37 @@ export const events = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [index("events_object").on(t.objectType, t.objectId)],
+);
+
+// 낭독 유창성 시도(숫자만). 인식한 글(전사)과 소리는 저장하지 않는다.
+// mode: machine(녹음·컴퓨터 채점) | self(대체 활동: 스톱워치와 스스로 표시). attempt_no 는 학생·과제·글별로 1부터.
+export const readAloudAttempts = pgTable(
+  "read_aloud_attempts",
+  {
+    id: serial("id").primaryKey(),
+    assignmentId: integer("assignment_id").notNull().references(() => assignments.id, { onDelete: "cascade" }),
+    studentId: integer("student_id").notNull().references(() => students.id, { onDelete: "cascade" }),
+    passageId: text("passage_id").notNull(),
+    attemptNo: integer("attempt_no").notNull(),
+    mode: text("mode").$type<"machine" | "self">().notNull(),
+    readSeconds: real("read_seconds").notNull(),
+    total: integer("total").notNull(),
+    read: integer("read").notNull(),
+    correct: integer("correct").notNull(),
+    flagged: integer("flagged").notNull(),
+    cleared: integer("cleared").notNull(),
+    inserted: integer("inserted").notNull(),
+    wcpm: real("wcpm").notNull(),
+    wcpmAfter: real("wcpm_after").notNull(),
+    engine: text("engine").$type<"app" | "browser">(),
+    modelId: text("model_id"),
+    dtype: text("dtype"),
+    device: text("device"),
+    rtf: real("rtf"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex("read_aloud_attempts_unique").on(t.assignmentId, t.studentId, t.passageId, t.attemptNo),
+    index("read_aloud_attempts_assignment").on(t.assignmentId),
+  ],
 );

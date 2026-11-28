@@ -32,6 +32,14 @@ interface ArtifactOption {
   statement: string;
 }
 
+interface ReadAloudOption {
+  enabled: boolean;
+  band: string;
+  standardCode: string;
+  statement: string;
+  passages: { id: string; title: string; gradeBand: string; eojeolCount: number; sameBand: boolean }[];
+}
+
 export function NewAssignmentForm({
   classId,
   genres,
@@ -41,6 +49,7 @@ export function NewAssignmentForm({
   literatureActivities,
   listeningActivities,
   artifactActivities,
+  readAloud,
 }: {
   classId: number;
   genres: GenreOption[];
@@ -50,11 +59,12 @@ export function NewAssignmentForm({
   literatureActivities: ActivityOption[];
   listeningActivities: ActivityOption[];
   artifactActivities: ArtifactOption[];
+  readAloud: ReadAloudOption;
 }) {
-  const [kind, setKind] = useState<"writing" | "grammar" | "reading" | "media" | "literature" | "listening" | "cardnews" | "media-diary" | "impression" | "debate" | "interview" | "presentation">("writing");
+  const [kind, setKind] = useState<"writing" | "grammar" | "reading" | "media" | "literature" | "listening" | "cardnews" | "media-diary" | "impression" | "debate" | "interview" | "presentation" | "read-aloud">("writing");
   const activityMap = { grammar: grammarActivities, reading: readingActivities, media: mediaActivities, literature: literatureActivities, listening: listeningActivities };
   const artifact = artifactActivities.find((x) => x.kind === kind);
-  const activities = kind === "writing" || artifact ? [] : activityMap[kind as "grammar" | "reading" | "media" | "literature" | "listening"];
+  const activities = kind === "writing" || kind === "read-aloud" || artifact ? [] : activityMap[kind as "grammar" | "reading" | "media" | "literature" | "listening"];
   const [activityId, setActivityId] = useState(grammarActivities[0]?.id ?? "");
   const [state, action, pending] = useActionState<FormState, FormData>(createAssignment, {});
   const [genreId, setGenreId] = useState(genres[0]?.id ?? "");
@@ -88,6 +98,9 @@ export function NewAssignmentForm({
             {label}
           </button>
         ))}
+        <button type="button" aria-pressed={kind === "read-aloud"} onClick={() => setKind("read-aloud")} className={kind === "read-aloud" ? "btn-primary" : "btn-ghost"}>
+          낭독 연습
+        </button>
         {artifactActivities.map((x) => (
           <button key={x.kind} type="button" aria-pressed={kind === x.kind} onClick={() => setKind(x.kind)} className={kind === x.kind ? "btn-primary" : "btn-ghost"}>
             {x.title}
@@ -95,7 +108,52 @@ export function NewAssignmentForm({
         ))}
       </div>
 
-      {artifact ? (
+      {kind === "read-aloud" ? (
+        <>
+          <div className="card space-y-1 border-brand-500 ring-2 ring-brand-100">
+            <div className="font-semibold">낭독 연습</div>
+            <p className="text-sm text-stone-600">학생이 글을 소리 내어 읽고, 컴퓨터가 알려 주는 다시 읽어 볼 곳을 확인하며 여러 번 연습해요. 결과는 연습 참고 지표이고 진단이 아니에요.</p>
+            <p className="text-xs text-stone-500">[{readAloud.standardCode}] {readAloud.statement}</p>
+          </div>
+          {!readAloud.enabled ? (
+            <p role="alert" className="card border-amber-300 bg-amber-50 text-amber-900">학급 화면에서 낭독 기능을 먼저 켜 주세요.</p>
+          ) : (
+            <>
+              <div>
+                <label className="label" htmlFor="rtitle">과제 제목 (비워 두면 &lsquo;낭독 연습&rsquo;)</label>
+                <input className="input" id="rtitle" name="title" placeholder="낭독 연습" />
+              </div>
+              <fieldset className="space-y-2">
+                <legend className="label">읽을 글 (한 편이나 두 편)</legend>
+                <div className="grid gap-2">
+                  {readAloud.passages.map((p) => (
+                    <label key={p.id} className="card flex cursor-pointer gap-3 p-3 has-[:checked]:border-brand-500 has-[:checked]:ring-2 has-[:checked]:ring-brand-100">
+                      <input type="checkbox" name="passageId" value={p.id} className="mt-1" />
+                      <span>
+                        <span className="font-semibold">{p.title}</span>
+                        <span className="ml-2 text-sm text-stone-500">{p.gradeBand.replace("-", "~")}학년 · {p.eojeolCount}어절{p.sameBand ? " · 우리 학급 학년" : ""}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <div>
+                <label className="label" htmlFor="asrTier">음성 인식 단계</label>
+                <select className="input w-auto" id="asrTier" name="asrTier" defaultValue="auto">
+                  <option value="auto">자동 (기기에 맞게)</option>
+                  <option value="1">1단계 (가벼움)</option>
+                  <option value="2">2단계 (더 정확함, 기기 성능이 필요해요)</option>
+                </select>
+              </div>
+              <p className="text-sm text-stone-500">녹음에 동의한 학생만 녹음해서 읽고, 나머지 학생은 스톱워치로 재고 어려운 곳을 직접 표시해요. 소리는 학생 기기 밖으로 나가지 않고 숫자 결과만 저장해요.</p>
+            </>
+          )}
+          <FormMessage state={state} />
+          <button className="btn-primary" disabled={pending || !readAloud.enabled}>과제 만들기</button>
+        </>
+      ) : null}
+
+      {kind === "read-aloud" ? null : artifact ? (
         <>
           <div className="card space-y-1 border-brand-500 ring-2 ring-brand-100">
             <div className="font-semibold">{artifact.title}</div>
@@ -196,7 +254,7 @@ export function NewAssignmentForm({
         </>
       ) : null}
 
-      {artifact ? null : kind !== "writing" ? (
+      {artifact || kind === "read-aloud" ? null : kind !== "writing" ? (
         <>
           <fieldset className="space-y-2">
             <legend className="label">1. 활동 고르기</legend>

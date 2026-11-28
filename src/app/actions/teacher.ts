@@ -20,7 +20,9 @@ import { mediaActivitiesForGrade } from "@/core/media";
 import { getReplyCharacter, literatureActivitiesForGrade } from "@/core/literature";
 import { listeningActivitiesForGrade } from "@/core/listening";
 import { DEBATE_LIMITS, DEBATE_MOTIONS, DEBATE_STEPS, PRESENTATION_SECONDS_DEFAULT, PRESENTATION_SECONDS_MAX, PRESENTATION_SECONDS_MIN, STEP_SECONDS_MAX, STEP_SECONDS_MIN, presentationStandardCode } from "@/core/speaking";
-import { cleanDebateSeconds, cleanPresentationSeconds, type AssignmentSettings } from "@/lib/assignment-settings";
+import { cleanDebateSeconds, cleanPresentationSeconds, cleanReadAloudSettings, type AssignmentSettings } from "@/lib/assignment-settings";
+import { READ_ALOUD_STANDARD, readAloudBandOfGrade } from "@/core/readaloud";
+import { deleteAttempts, setAllConsent, setClassReadAloud, setStudentConsent } from "@/lib/readaloud";
 import { teacherSubmission } from "@/lib/submissions";
 import { PROVIDER_IDS } from "@/core/providers";
 import { logEvent } from "@/lib/events";
@@ -100,6 +102,33 @@ export async function createAssignment(_: FormState, form: FormData): Promise<Fo
   const klass = await ownedClass(teacherId, classId);
   if (!klass) return { error: "학급을 찾을 수 없습니다." };
   const kind = String(form.get("kind") ?? "writing");
+  if (kind === "read-aloud") {
+    // 낭독 과제: 학급 기능이 켜져 있어야 만들 수 있다(서버가 다시 확인한다).
+    if (!klass.readAloudEnabledAt) return { error: "학급 화면에서 낭독 기능을 먼저 켜 주세요." };
+    const settings = cleanReadAloudSettings({
+      passageIds: form.getAll("passageId").map(String),
+      asrTier: String(form.get("asrTier") ?? "auto") === "auto" ? "auto" : Number(form.get("asrTier")),
+    });
+    if (!settings) return { error: "읽을 글을 한 편이나 두 편 골라 주세요." };
+    const db = await getDb();
+    const [a] = await db
+      .insert(schema.assignments)
+      .values({
+        classId,
+        title: (String(form.get("title") ?? "").trim() || "낭독 연습").slice(0, 100),
+        kind,
+        activityId: null,
+        genreId: "",
+        standardCodes: [READ_ALOUD_STANDARD[readAloudBandOfGrade(klass.grade)]],
+        prompt: "글을 소리 내어 읽고, 다시 읽어 볼 곳을 확인하며 여러 번 연습해요.",
+        organizer: [],
+        rubric: [],
+        coachEnabled: false,
+        settings: { readAloud: settings },
+      })
+      .returning({ id: schema.assignments.id });
+    redirect(`/teacher/assignments/${a.id}`);
+  }
   if (isArtifactKind(kind)) {
     const activity = artifactActivity(kind);
     if (!activity || !artifactActivitiesForGrade(klass.grade).includes(activity)) return { error: `이 활동은 ${activity?.minGrade ?? 5}학년 이상 학급에서만 낼 수 있어요.` };
@@ -300,4 +329,32 @@ export async function returnSubmission(submissionId: number): Promise<void> {
 export async function setShareApproved(submissionId: number, approved: boolean): Promise<void> {
   const { teacherId } = await requireTeacher();
   if (await approveShare(teacherId, submissionId, approved)) revalidatePath("/teacher/assignments", "layout");
+}
+
+/** 학급 낭독 기능 켜기(확인 체크 필수)·끄기 */
+export async function setReadAloudEnabled(classId: number, enable: boolean, form: FormData): Promise<void> {
+  const { teacherId } = await requireTeacher();
+  await setClassReadAloud(teacherId, classId, enable, form.get("confirmed") === "on");
+  revalidatePath(`/teacher/classes/${classId}`);
+}
+
+/** 학생 한 명의 녹음 동의 켜기·끄기 */
+export async function setReadAloudConsent(classId: number, studentId: number, consent: boolean): Promise<void> {
+  const { teacherId } = await requireTeacher();
+  await setStudentConsent(teacherId, classId, studentId, consent);
+  revalidatePath(`/teacher/classes/${classId}`);
+}
+
+/** 학급 전체 녹음 동의 켜기·끄기 */
+export async function setReadAloudConsentAll(classId: number, consent: boolean): Promise<void> {
+  const { teacherId } = await requireTeacher();
+  await setAllConsent(teacherId, classId, consent);
+  revalidatePath(`/teacher/classes/${classId}`);
+}
+
+/** 한 학생의 한 글 낭독 시도 지우기 */
+export async function deleteReadAloudAttempts(assignmentId: number, studentId: number, passageId: string): Promise<void> {
+  const { teacherId } = await requireTeacher();
+  await deleteAttempts(teacherId, assignmentId, studentId, passageId);
+  revalidatePath(`/teacher/assignments/${assignmentId}`);
 }
