@@ -20,7 +20,7 @@ export interface NaraeSpeechTranscribeResult {
 }
 
 export interface NaraeSpeechBridge {
-  info(): Promise<{ logicalCores?: number; ramGB?: number }>;
+  info(): Promise<{ logicalCores?: number; ramGB?: number; gpu?: string[] }>;
   models(): Promise<NaraeSpeechModelStatus[]>;
   transcribe(audio16k: Float32Array, opts: { modelId: string; dtype?: SpeechDtype; device?: "auto" | "cpu" | "dml" }): Promise<NaraeSpeechTranscribeResult>;
 }

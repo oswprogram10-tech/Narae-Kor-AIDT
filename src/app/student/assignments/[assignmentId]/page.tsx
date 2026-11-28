@@ -44,7 +44,7 @@ export default async function StudentAssignment({ params }: { params: Promise<{ 
           title: raView.title,
           isOpen: raView.isOpen,
           canRecord: raView.canRecord,
-          asrTier: String(raView.asrTier) as "auto" | "1" | "2",
+          asrTier: String(raView.asrTier) as "auto" | "1" | "2" | "3",
           passages: raView.passages,
         }}
       />

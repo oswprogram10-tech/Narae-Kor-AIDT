@@ -15,7 +15,7 @@ import {
   type ReadAloudModelChoice,
   type ReadingScore,
 } from "@/core/readaloud";
-import type { SpeechProbe } from "@/core/speech";
+import { canUseTier3, type SpeechProbe, type Tier3Availability } from "@/core/speech";
 import { PassageText, type TokenState } from "./PassageText";
 import { loadBrowserAsr, readTier1Rtf, saveTier1Rtf, transcribeInBrowser } from "./asr-engine";
 import { MIC_MESSAGES, MicError, checkMic, startRecorder, type Recorder } from "./recorder";
@@ -26,7 +26,7 @@ export interface ReadAloudRunnerView {
   title: string;
   isOpen: boolean;
   canRecord: boolean;
-  asrTier: "auto" | "1" | "2";
+  asrTier: "auto" | "1" | "2" | "3";
   passages: { id: string; title: string; text: string; eojeolCount: number; attempts: number; attemptsLeft: number }[];
 }
 
@@ -60,6 +60,8 @@ export function ReadAloudRunner({ view }: { view: ReadAloudRunnerView }) {
   const [engineReady, setEngineReady] = useState(false);
   const [level, setLevel] = useState(0);
   const [elapsed, setElapsed] = useState(0);
+  const [choice, setChoice] = useState<ReadAloudModelChoice | null>(null);
+  const [recogSec, setRecogSec] = useState(0);
   const [result, setResult] = useState<ResultState | null>(null);
   const [marked, setMarked] = useState<Set<number>>(new Set());
   const [selfSeconds, setSelfSeconds] = useState(0);
@@ -104,6 +106,15 @@ export function ReadAloudRunner({ view }: { view: ReadAloudRunnerView }) {
     return () => window.clearInterval(id);
   }, [phase]);
 
+  // 인식 중 경과 초(느린 3단계에서 멈춘 게 아니라는 표시)
+  useEffect(() => {
+    if (phase !== "recognizing") return;
+    const t0 = performance.now();
+    setRecogSec(0);
+    const id = window.setInterval(() => setRecogSec(Math.floor((performance.now() - t0) / 1000)), 500);
+    return () => window.clearInterval(id);
+  }, [phase]);
+
   const backToPick = () => {
     stopMic();
     setPassageId(null);
@@ -132,14 +143,25 @@ export function ReadAloudRunner({ view }: { view: ReadAloudRunnerView }) {
         if (!choiceRef.current) {
           const bridge = getNaraeSpeech();
           let app: { installed: { id: string; tier: number; dtypes: ("q8" | "fp16")[] }[] } | null = null;
+          let tier3: Tier3Availability | undefined;
           if (bridge) {
             try {
               app = { installed: (await bridge.models()).map((m) => ({ id: m.id, tier: m.tier, dtypes: m.installed })) };
             } catch {
               app = null;
             }
+            // 3단계는 교사가 정했을 때만 판단한다. 앱 정보에는 GPU 메모리가 없어서 GPU 는 쓰지 않고 CPU 경로로 판단한다.
+            if (app && view.asrTier === "3") {
+              try {
+                const info = await bridge.info();
+                tier3 = canUseTier3({ native: true, cores: info.logicalCores, memoryGB: info.ramGB });
+              } catch {
+                tier3 = { available: false, reason: "기기 정보를 알 수 없어요." };
+              }
+            }
           }
-          choiceRef.current = chooseReadAloudModel({ asrTier: view.asrTier, app, probe: browserProbe() });
+          choiceRef.current = chooseReadAloudModel({ asrTier: view.asrTier, app, probe: browserProbe(), tier3 });
+          if (mounted.current) setChoice(choiceRef.current);
         }
         if (choiceRef.current.engine === "browser" && !pipeRef.current) {
           pipeRef.current = await loadBrowserAsr(choiceRef.current.modelId, (p) => mounted.current && setLoadPct(p));
@@ -374,6 +396,10 @@ export function ReadAloudRunner({ view }: { view: ReadAloudRunnerView }) {
     <button type="button" onClick={switchToSelf} className="btn-ghost min-h-11">녹음 없이 스스로 점검하기</button>
   );
 
+  const tierNote = choice ? (
+    <p className="text-xs text-stone-400" data-testid="asr-tier-note">음성 인식: {choice.tier}단계({choice.engine === "app" ? "앱" : "브라우저"})</p>
+  ) : null;
+
   // 준비 중
   if (phase === "prep") {
     return (
@@ -422,6 +448,7 @@ export function ReadAloudRunner({ view }: { view: ReadAloudRunnerView }) {
         <button type="button" onClick={() => void startReading()} disabled={blocked} className="btn-primary min-h-14 w-full text-lg" data-testid="start-reading">
           읽기 시작
         </button>
+        {tierNote}
       </main>
     );
   }
@@ -444,13 +471,22 @@ export function ReadAloudRunner({ view }: { view: ReadAloudRunnerView }) {
   }
 
   if (phase === "recognizing") {
+    const slow = choice?.slow === true;
+    const est = choice?.estSecPerMinute ? `${choice.estSecPerMinute}초` : "30초쯤";
     return (
       <main className="mx-auto max-w-3xl space-y-5 px-4 py-6">
         {header}
         {titleBar}
         <div className="card space-y-3 text-center" role="status" data-testid="recognizing">
           <Spinner />
-          <p className="font-semibold">컴퓨터가 잘 듣고 있어요. 조금만 기다려요.</p>
+          {slow ? (
+            <>
+              <p className="font-semibold" data-testid="slow-note">가장 정확한 방법으로 듣고 있어요. 1분 낭독이면 {est} 걸려요.</p>
+              <p className="text-sm text-stone-600" data-testid="recog-elapsed">멈춘 게 아니에요. 듣기 시작한 지 {recogSec}초 지났어요.</p>
+            </>
+          ) : (
+            <p className="font-semibold">컴퓨터가 잘 듣고 있어요. 조금만 기다려요.</p>
+          )}
         </div>
       </main>
     );

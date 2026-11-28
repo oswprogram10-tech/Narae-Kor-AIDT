@@ -252,13 +252,16 @@ describe("validateAttempt", () => {
 });
 
 describe("낭독 과제 설정 검사", () => {
-  it("글 1~2편, 인식 단계 auto|1|2", () => {
+  it("글 1~2편, 인식 단계 auto|1|2|3", () => {
     expect(cleanReadAloudSettings({ passageIds: ["ra-12-moon"] })).toEqual({ passageIds: ["ra-12-moon"], asrTier: "auto" });
     expect(cleanReadAloudSettings({ passageIds: ["ra-12-moon", "ra-34-bee", "ra-56-water"], asrTier: 2 })).toBeNull();
     expect(cleanReadAloudSettings({ passageIds: ["ra-12-moon", "ra-12-moon"], asrTier: 1 })).toEqual({ passageIds: ["ra-12-moon"], asrTier: 1 });
     expect(cleanReadAloudSettings({ passageIds: ["nope"] })).toBeNull();
     expect(cleanReadAloudSettings({ passageIds: [] })).toBeNull();
-    expect(cleanReadAloudSettings({ passageIds: ["ra-12-moon"], asrTier: 3 })).toBeNull();
+    expect(cleanReadAloudSettings({ passageIds: ["ra-12-moon"], asrTier: 3 })).toEqual({ passageIds: ["ra-12-moon"], asrTier: 3 });
+    expect(cleanReadAloudSettings({ passageIds: ["ra-12-moon"], asrTier: 4 })).toBeNull();
+    expect(cleanReadAloudSettings({ passageIds: ["ra-12-moon"], asrTier: "3" })).toBeNull();
+    expect(cleanReadAloudSettings({ passageIds: ["ra-12-moon"], asrTier: 0 })).toBeNull();
     expect(cleanReadAloudSettings({ passageIds: ["ra-12-moon"], asrTier: "1" })).toBeNull();
     for (const bad of [null, undefined, 3, "x", [], {}]) expect(cleanReadAloudSettings(bad)).toBeNull();
     expect(readAloudSettingsOf({ readAloud: { passageIds: ["ra-56-water"], asrTier: "auto" } })?.passageIds).toEqual(["ra-56-water"]);

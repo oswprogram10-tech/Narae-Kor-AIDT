@@ -4,7 +4,7 @@ import { AutoRefresh } from "@/components/AutoRefresh";
 import { fmtPercent, fmtWcpm, type ModeSummary } from "@/lib/readaloud-rules";
 import type { ReadAloudStatus as Status } from "@/lib/readaloud";
 
-const ASR_LABEL = { auto: "자동", 1: "1단계", 2: "2단계" } as const;
+const ASR_LABEL = { auto: "자동", 1: "1단계", 2: "2단계", 3: "3단계" } as const;
 
 function change(first: number, last: number, attempts: number): string {
   if (attempts < 2) return "-";

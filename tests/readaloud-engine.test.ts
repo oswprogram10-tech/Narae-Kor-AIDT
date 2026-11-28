@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { splitEojeols } from "@/core/fluency";
+import { canUseTier3 } from "@/core/speech";
 import {
   READ_ALOUD_PASSAGES,
   applySelfCheck,
@@ -50,6 +51,84 @@ describe("낭독 인식 모델 고르기", () => {
     expect(chooseReadAloudModel({ asrTier: "auto", probe: { tier1Rtf: 0.05, memoryGB: 8 } }).modelId).toBe("narae-asr-standard");
     expect(chooseReadAloudModel({ asrTier: "auto", probe: { tier1Rtf: 0.3 } }).modelId).toBe("narae-asr-lite");
     expect(chooseReadAloudModel({ asrTier: "auto", probe: { tier1Rtf: 0.05, memoryGB: 2 } }).modelId).toBe("narae-asr-lite");
+  });
+});
+
+describe("낭독 인식 3단계 고르기(교사가 정했을 때만)", () => {
+  const lite = { id: "narae-asr-lite", tier: 1, dtypes: ["q8"] as const };
+  const std = { id: "narae-asr-standard", tier: 2, dtypes: ["q8"] as const };
+  const pro = { id: "narae-asr-pro", tier: 3, dtypes: ["q8"] as const };
+  const strong = canUseTier3({ native: true, cores: 12, memoryGB: 20 });
+  const weak = canUseTier3({ native: true, cores: 4, memoryGB: 4 });
+
+  it("앱 + pro 설치 + 가능하면 pro, CPU 경로라 느림 안내", () => {
+    const c = chooseReadAloudModel({ asrTier: "3", app: { installed: [lite, std, pro] }, tier3: strong });
+    expect(c).toMatchObject({ modelId: "narae-asr-pro", dtype: "q8", engine: "app", tier: 3, slow: true });
+    expect(c.fellBack).toBeUndefined();
+  });
+  it("속도를 알면 1분 처리 시간 어림을 싣는다", () => {
+    const t3 = canUseTier3({ native: true, cores: 12, memoryGB: 20, tier1Rtf: 0.08 });
+    const c = chooseReadAloudModel({ asrTier: "3", app: { installed: [std, pro] }, tier3: t3 });
+    expect(c.modelId).toBe("narae-asr-pro");
+    expect(c.estSecPerMinute).toBe(t3.estSecPerMinute);
+    expect(c.estSecPerMinute).toBeGreaterThan(0);
+  });
+  it("GPU 모드면 느림 표시가 없다", () => {
+    const t3 = canUseTier3({ gpu: true, vramGB: 8 });
+    const c = chooseReadAloudModel({ asrTier: "3", app: { installed: [pro] }, tier3: t3 });
+    expect(c).toMatchObject({ modelId: "narae-asr-pro", tier: 3 });
+    expect(c.slow).toBeUndefined();
+  });
+  it("앱 + pro 미설치 → 설치된 2단계로 내려가고 까닭을 적는다", () => {
+    const c = chooseReadAloudModel({ asrTier: "3", app: { installed: [lite, std] }, tier3: strong });
+    expect(c).toMatchObject({ modelId: "narae-asr-standard", engine: "app", tier: 2, fellBack: true });
+    expect(c.slow).toBeUndefined();
+    expect(c.reason).toContain("3단계");
+    expect(c.reason).toContain("2단계");
+  });
+  it("앱 + 조건 부족 → 2단계(2단계가 없으면 1단계)", () => {
+    expect(weak.available).toBe(false);
+    const c = chooseReadAloudModel({ asrTier: "3", app: { installed: [lite, std, pro] }, tier3: weak });
+    expect(c).toMatchObject({ modelId: "narae-asr-standard", tier: 2, fellBack: true });
+    expect(c.reason).toContain("이 기기에서는 3단계를 쓸 수 없어");
+    expect(chooseReadAloudModel({ asrTier: "3", app: { installed: [lite, pro] }, tier3: weak })).toMatchObject({ modelId: "narae-asr-lite", tier: 1 });
+  });
+  it("tier3 정보가 없으면 pro 를 고르지 않는다", () => {
+    expect(chooseReadAloudModel({ asrTier: "3", app: { installed: [std, pro] } }).modelId).toBe("narae-asr-standard");
+  });
+  it("앱인데 조건이 안 되고 pro 만 있으면 브라우저 규칙으로 내려간다", () => {
+    const c = chooseReadAloudModel({ asrTier: "3", app: { installed: [pro] }, tier3: weak });
+    expect(c).toMatchObject({ engine: "browser", fellBack: true });
+    expect(c.tier).not.toBe(3);
+  });
+  it("브라우저에서는 3단계를 절대 고르지 않는다", () => {
+    for (const tier3 of [strong, weak, undefined]) {
+      const c = chooseReadAloudModel({ asrTier: "3", tier3, probe: { tier1Rtf: 0.05, memoryGB: 8 } });
+      expect(c).toMatchObject({ engine: "browser", modelId: "narae-asr-standard", tier: 2, fellBack: true });
+      expect(c.reason).toContain("앱");
+      expect(chooseReadAloudModel({ asrTier: "3", tier3 }).modelId).toBe("narae-asr-lite");
+    }
+  });
+  it("auto·1·2 는 pro 가 설치돼 있고 가능해도 3단계를 고르지 않는다", () => {
+    for (const asrTier of ["auto", "1", "2"] as const) {
+      const c = chooseReadAloudModel({ asrTier, app: { installed: [lite, std, pro] }, tier3: strong });
+      expect(c.modelId).not.toBe("narae-asr-pro");
+      expect(c.tier).toBeLessThan(3);
+      expect(c.slow).toBeUndefined();
+      expect(c.fellBack).toBeUndefined();
+    }
+  });
+  it("pro 로 인식한 결과의 저장 숫자도 검사를 통과한다", () => {
+    const passage = READ_ALOUD_PASSAGES[2];
+    const score = scoreReading({ passageText: passage.text, hypothesis: passage.text, seconds: 40 });
+    const payload = buildAttemptPayload({
+      passageId: passage.id,
+      score,
+      selfCheck: applySelfCheck(score, []),
+      engine: { engine: "app", modelId: "narae-asr-pro", dtype: "q8", device: "cpu", rtf: 0.4 },
+    });
+    expect(payload.modelId).toBe("narae-asr-pro");
+    expect(validateAttempt(payload)).toMatchObject({ ok: true });
   });
 });
 

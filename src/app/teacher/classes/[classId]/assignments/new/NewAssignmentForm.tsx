@@ -143,7 +143,11 @@ export function NewAssignmentForm({
                   <option value="auto">자동 (기기에 맞게)</option>
                   <option value="1">1단계 (가벼움)</option>
                   <option value="2">2단계 (더 정확함, 기기 성능이 필요해요)</option>
+                  <option value="3">3단계 (가장 정확하게, 교사 기기 전용)</option>
                 </select>
+                <p className="mt-1 text-sm text-stone-500">
+                  3단계는 낭독 도우미 앱이 깔린 선생님 기기에서만 써요. 학생이 선생님 기기 앞에서 읽는 방식이에요. 그 밖의 기기에서는 쓸 수 있는 가장 높은 단계로 들어요. 그래픽 카드(GPU)가 없으면 1분 낭독에 30초쯤 걸릴 수 있어요.
+                </p>
               </div>
               <p className="text-sm text-stone-500">녹음에 동의한 학생만 녹음해서 읽고, 나머지 학생은 스톱워치로 재고 어려운 곳을 직접 표시해요. 소리는 학생 기기 밖으로 나가지 않고 숫자 결과만 저장해요.</p>
             </>

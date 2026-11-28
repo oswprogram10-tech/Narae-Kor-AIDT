@@ -10,7 +10,8 @@ export interface AssignmentSettings {
   readAloud?: ReadAloudSettings;
 }
 
-export type ReadAloudAsrTier = "auto" | 1 | 2;
+/** 3 = 가장 정확하게(낭독 도우미 앱이 깔린 교사 기기에서만, 그 밖에는 가능한 가장 높은 단계) */
+export type ReadAloudAsrTier = "auto" | 1 | 2 | 3;
 export interface ReadAloudSettings {
   passageIds: string[];
   asrTier: ReadAloudAsrTier;
@@ -55,7 +56,7 @@ export function presentationSecondsOf(settings: unknown): number {
 }
 
 /**
- * 낭독 과제 설정을 검사한다. 글 id 는 실제 낭독 글만(중복 제거, 1~2개), 인식 단계는 auto|1|2(없으면 auto).
+ * 낭독 과제 설정을 검사한다. 글 id 는 실제 낭독 글만(중복 제거, 1~2개), 인식 단계는 auto|1|2|3(없으면 auto).
  * 쓸 글이 없거나 글이 너무 많으면 null.
  */
 export function cleanReadAloudSettings(raw: unknown): ReadAloudSettings | null {
@@ -66,7 +67,7 @@ export function cleanReadAloudSettings(raw: unknown): ReadAloudSettings | null {
   if (ids.length === 0 || ids.length > READ_ALOUD_MAX_PASSAGES || r.passageIds.length > READ_ALOUD_MAX_PASSAGES) return null;
   if (!ids.every((id) => getReadAloudPassage(id))) return null;
   const t = r.asrTier;
-  if (t !== undefined && t !== 1 && t !== 2 && t !== "auto") return null;
+  if (t !== undefined && t !== 1 && t !== 2 && t !== 3 && t !== "auto") return null;
   const asrTier: ReadAloudAsrTier = t ?? "auto";
   return { passageIds: ids, asrTier };
 }
