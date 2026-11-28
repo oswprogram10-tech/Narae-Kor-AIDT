@@ -9,7 +9,9 @@
     "build": "node build.mjs",
     "start": "npm run build && electron .",
     "typecheck": "tsc --noEmit",
-    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never"
+    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "dist:win:student": "node scripts/bundle-models.mjs --edition student",
+    "dist:win:teacher": "node scripts/bundle-models.mjs --edition teacher"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2"

@@ -15,6 +15,8 @@ export interface DeviceInfo {
   gpu: string[];
   /** 앱 엔진이 시험해 볼 수 있는 장치 */
   devices: UsedDevice[];
+  /** 설치 파일에 함께 담긴 모델 폴더가 있는지 */
+  hasBundledModels: boolean;
   serverUrl: string;
   modelBaseUrl: string;
   trialMode: boolean;
@@ -30,7 +32,16 @@ export interface ModelStatus {
   tier: number;
   dtypes: SpeechDtype[];
   sizeMB: Partial<Record<SpeechDtype, number>>;
+  /** 쓸 수 있는 형식(따로 설치한 것 + 함께 담긴 것) */
   installed: SpeechDtype[];
+  /** 그중 사용자가 따로 설치한 것(지울 수 있어요) */
+  userInstalled: SpeechDtype[];
+  /** 그중 설치 파일에 함께 담긴 것(읽기 전용, 지울 수 없어요). 같은 형식을 따로 설치했으면 따로 설치한 것을 먼저 써요 */
+  bundled: SpeechDtype[];
+  /** 함께 담긴 모델이 손상돼 쓰지 않으면 안내 문장, 아니면 "" */
+  bundledProblem: string;
+  /** 함께 담긴 모델의 sha256 확인이 아직 끝나지 않았으면 true */
+  bundledChecking: boolean;
   /** 설치할 때 sha256을 확인하지 않았으면 true(시험 모드) */
   unverified: boolean;
   license: string;

@@ -104,3 +104,58 @@ npm run dist:win     # NSIS 설치 파일(x64) → dist/narae-reader-setup-<버�
 - 장치: `auto` 는 윈도우에서 `dml`(DirectML)을 먼저 시험하고 안 되면 `cpu` 로 넘어가요(실제 쓴 장치는 결과의 `device`). DirectML 은 윈도우용 onnxruntime-node 에 들어 있어서 리눅스에서는 시험할 수 없어요.
 - 보안: `contextIsolation`, `sandbox`, `nodeIntegration:false`, 엄격한 CSP, 새 창·다른 출처 이동 차단, 마이크 권한은 앱 화면과 웹 서버 출처만, 네트워크 허용 목록은 `src/lib/allowlist.ts` + `src/main/main.ts`. 엔진 프로세스는 `allowRemoteModels=false` 라 네트워크를 쓰지 않아요.
 - 아직 없는 것: 학생 낭독 화면, 서버 저장, 학급 켜기·동의 화면, 코드 서명, 자동 업데이트, 앱 아이콘.
+
+## 모델을 담은 설치 파일 만들기(노트북에서만)
+
+모델을 설치 파일 안에 같이 담으면, 설치만 하면 모델 서버 설정 없이 바로 써요. 앱 화면 모델 표에 '함께 담김'으로 보이고, 지울 수는 없어요(앱을 지우면 같이 사라져요). 따로 설치한 모델이 있으면 그것을 먼저 쓰고, 없으면 함께 담긴 것을 써요.
+
+| 설치 파일 | 담기는 모델 | 크기(어림) |
+| --- | --- | --- |
+| 학생·일반용 | 1단계 `narae-asr-lite` + 2단계 `narae-asr-standard` (q8만) | 약 0.35GB |
+| 교사용 | 위 둘 + 3단계 `narae-asr-pro` (q8만) | 약 1.1~1.2GB |
+
+fp16 파일은 넣지 않아요(윈도우 설치 파일은 2GB를 넘으면 만들 수 없고, 실행 기준은 q8이에요).
+
+### 준비물
+- 윈도우 노트북, Node 22
+- 이 저장소(`apps\reader-win`에서 `npm ci`를 한 번 해 둬요)
+- 모델 export 폴더: `narae-asr-lite`, `narae-asr-standard`(교사용은 `narae-asr-pro`도)가 들어 있는 폴더. 예: `training\asr\export`
+
+### 만들기
+PowerShell에서 한 줄씩 해요. 먼저 앱 폴더로 가요.
+
+```powershell
+cd apps\reader-win
+```
+
+학생·일반용 설치 파일은 이렇게 만들어요. 경로에 공백이나 한글이 있으면 따옴표로 감싸요.
+
+```powershell
+npm run dist:win:student -- --models "..\..\training\asr\export"
+```
+
+교사용 설치 파일은 이렇게 만들어요.
+
+```powershell
+npm run dist:win:teacher -- --models "..\..\training\asr\export"
+```
+
+모델 파일만 먼저 확인하고 설치 파일은 만들지 않으려면 끝에 `--dry-run`을 붙여요.
+
+```powershell
+npm run dist:win:student -- --models "..\..\training\asr\export" --dry-run
+```
+
+하는 일: 각 모델의 `manifest.json`과 q8 파일의 크기·sha256을 확인하고(맞지 않으면 멈춰요), q8에 필요한 파일만 `bundle\models`에 복사한 뒤(`MODEL_CARD.md`와 `LICENSE.txt` 포함), 설치 파일을 만들어요. 끝나면 파일 크기를 보여 주고, 2GB를 넘으면 경고해요.
+
+### 결과 파일
+`apps\reader-win\dist` 폴더에 생겨요.
+- `narae-reader-student-setup-<버전>.exe` (학생·일반용)
+- `narae-reader-teacher-setup-<버전>.exe` (교사용)
+
+### 약관 주의(꼭 지켜 주세요)
+- 이 모델은 AI Hub 「한국어 아동 음성」으로 학습해서 **국외 반출이 금지**돼요. 모델이 든 설치 파일과 `bundle`·`dist` 폴더는 **GitHub·클라우드(구글 드라이브, 원드라이브 등)에 올리지 마세요.**
+- 옮길 때는 USB나 학교 내부망만 써요.
+- 다른 기관에 주기 전에는 AI Hub 약관을 먼저 확인해요.
+- GitHub Actions(`reader-win.yml`)는 모델이 **없는** 설치 파일만 만들어요. 모델 담기 명령은 `CI` 환경에서는 일부러 거절해요.
+- `bundle`·`dist` 폴더는 `.gitignore`에 들어 있어서 커밋되지 않아요.

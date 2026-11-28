@@ -61,7 +61,8 @@ async function showInfo(): Promise<void> {
   add("웹 서버", info.serverUrl || "설정 안 함");
   add("모델 서버", info.modelBaseUrl || "설정 안 함");
   const lines: string[] = [];
-  if (!info.modelBaseUrl) lines.push(`모델을 받으려면 설정 파일에 모델 서버 주소를 넣어야 해요: ${info.settingsPath}`);
+  if (info.hasBundledModels) lines.push("함께 담긴 모델은 모델 서버 설정 없이 바로 쓸 수 있어요.");
+  if (!info.modelBaseUrl) lines.push(info.hasBundledModels ? `다른 모델을 더 받으려면 설정 파일에 모델 서버 주소를 넣어요(없어도 괜찮아요): ${info.settingsPath}` : `모델을 받으려면 설정 파일에 모델 서버 주소를 넣어야 해요: ${info.settingsPath}`);
   for (const w of info.settingsWarnings) lines.push(w);
   $("settings-note").textContent = lines.join(" ");
   $("trial-warn").hidden = !info.trialMode;
@@ -90,7 +91,9 @@ function renderModels(): void {
     const name = el("td");
     name.append(el("strong", m.label), el("br"), el("span", `${m.id} · ${m.license}${m.optional ? " · 연구용" : ""}`, "note"));
     const size = el("td", fmtMB(m));
-    const inst = el("td", m.installed.length ? `${m.installed.join(", ")}${m.unverified ? " (시험 모드: 확인 안 함)" : ""}` : "아직 없어요");
+    const where = (d: SpeechDtype) => (m.userInstalled.includes(d) ? "설치됨" : m.bundled.includes(d) ? (m.bundledChecking ? "함께 담김, 확인하는 중" : "함께 담김") : "");
+    const inst = el("td", m.installed.length ? `${m.installed.map((d) => `${d} (${where(d)})`).join(", ")}${m.unverified ? " (시험 모드: 확인 안 함)" : ""}` : "아직 없어요");
+    if (m.bundledProblem) inst.append(el("br"), el("span", m.bundledProblem, "note"));
     const act = el("td");
     for (const d of m.dtypes) {
       if (m.installed.includes(d)) continue;
@@ -99,7 +102,9 @@ function renderModels(): void {
       b.addEventListener("click", () => void doInstall(m.id, d));
       act.append(b, " ");
     }
-    if (m.installed.length) {
+    if (!m.userInstalled.length && m.bundled.length) {
+      act.append(el("span", "함께 담김(지울 수 없어요)", "note"));
+    } else if (m.userInstalled.length) {
       const b = el("button", "지우기");
       b.type = "button";
       b.addEventListener("click", () => void doRemove(m.id));
@@ -119,6 +124,8 @@ function renderModels(): void {
 async function refreshModels(list?: ModelStatus[]): Promise<void> {
   state.models = list ?? (await api.models());
   renderModels();
+  // 함께 담긴 모델의 sha256 확인이 끝날 때까지 2초마다 다시 본다
+  if (state.models.some((m) => m.bundledChecking)) setTimeout(() => void refreshModels().catch(() => undefined), 2000);
 }
 
 function showProgress(p: InstallProgress): void {

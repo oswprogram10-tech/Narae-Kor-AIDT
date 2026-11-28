@@ -22,6 +22,8 @@ export interface EngineRequest {
   device: DeviceChoice;
   dtype: SpeechDtype;
   audio: Float32Array;
+  /** 이 모델을 불러올 모델 폴더들의 윗 폴더(없으면 cfg.modelsDir). 함께 담긴 모델은 읽기 전용 위치에 있어요 */
+  modelsRoot?: string;
 }
 
 type Asr = (audio: Float32Array, opts: Record<string, unknown>) => Promise<{ text: string } | Array<{ text: string }>>;
@@ -43,15 +45,14 @@ export function createEngine(cfg: EngineConfig) {
     tfPromise ??= import("@huggingface/transformers").then((m) => {
       m.env.allowRemoteModels = false; // 엔진은 네트워크를 쓰지 않는다
       m.env.allowLocalModels = true;
-      m.env.localModelPath = cfg.modelsDir.endsWith(path.sep) ? cfg.modelsDir : cfg.modelsDir + path.sep;
       m.env.useFSCache = false;
       return m;
     });
     return tfPromise;
   }
 
-  async function load(modelId: string, dtype: SpeechDtype, device: UsedDevice): Promise<{ loaded: Loaded; loadSeconds: number }> {
-    const key = `${modelId}|${dtype}|${device}`;
+  async function load(modelId: string, dtype: SpeechDtype, device: UsedDevice, root: string): Promise<{ loaded: Loaded; loadSeconds: number }> {
+    const key = `${root}|${modelId}|${dtype}|${device}`;
     const hit = cache.get(key);
     if (hit) {
       cache.delete(key); // 가장 최근 것으로 옮기기
@@ -59,6 +60,8 @@ export function createEngine(cfg: EngineConfig) {
       return { loaded: hit, loadSeconds: 0 };
     }
     const m = await tf();
+    // localModelPath는 하나뿐이라 불러올 때마다 맞춘다. 인식은 한 번에 하나씩(queue)이라 서로 겹치지 않는다.
+    m.env.localModelPath = root.endsWith(path.sep) ? root : root + path.sep;
     const t0 = performance.now();
     const sessionOptions =
       device === "cpu"
@@ -89,7 +92,7 @@ export function createEngine(cfg: EngineConfig) {
   }
 
   async function runOne(req: EngineRequest, device: UsedDevice): Promise<TranscribeResult> {
-    const { loaded, loadSeconds } = await load(req.modelId, req.dtype, device);
+    const { loaded, loadSeconds } = await load(req.modelId, req.dtype, device, req.modelsRoot ?? cfg.modelsDir);
     const audioSeconds = req.audio.length / 16000;
     // 언어 ko·transcribe 고정, 30초씩 나눠(겹침 5초) 처리, 조각당 생성 길이 제한(반복 루프 방지)
     const isWhisper = loaded.modelType === "whisper";
@@ -129,7 +132,7 @@ export function createEngine(cfg: EngineConfig) {
       } catch (e) {
         lastError = e;
         // 실패한 파이프라인은 버린다
-        const key = `${req.modelId}|${req.dtype}|${dev}`;
+        const key = `${req.modelsRoot ?? cfg.modelsDir}|${req.modelId}|${req.dtype}|${dev}`;
         const bad = cache.get(key);
         cache.delete(key);
         try {

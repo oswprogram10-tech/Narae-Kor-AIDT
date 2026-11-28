@@ -14,7 +14,9 @@ import { parseSettingsText, type ReaderSettings } from "../lib/settings";
 import { synthSpeechLike } from "../lib/synth";
 import { checkAudio, checkBenchmarkSeconds, checkDtype, checkModelId, checkTranscribeOptions } from "../lib/validate";
 import { EngineClient } from "./engine-client";
-import { installedDtypes, installModel, modelStatus, noteBlockedRequest, removeModel } from "./models";
+import { bundledState, bundledVerified, startBundledVerification } from "./bundled";
+import { installedDtypes, installModel, modelRootFor, modelStatus, noteBlockedRequest, removeModel } from "./models";
+import { removeRefusal } from "../lib/bundled";
 import { getSpeechModel, type SpeechDtype } from "../../../../src/core/speech";
 
 // 시험용: 자동 검사에서 사용자 폴더를 바꿀 수 있게 한다.
@@ -52,6 +54,18 @@ let settingsWarnings: string[] = [];
 let allow: AllowConfig;
 let engine: EngineClient;
 let modelsDir = "";
+/** 설치 파일에 함께 담긴 모델(읽기 전용). 없으면 null */
+let bundledDir: string | null = null;
+
+/** 설치 폴더의 resources/models. 개발 중(패키징 전)에만 NARAE_BUNDLED_MODELS_DIR 로 바꿀 수 있어요. */
+function findBundledDir(): string | null {
+  const dir = !app.isPackaged && process.env.NARAE_BUNDLED_MODELS_DIR ? path.resolve(process.env.NARAE_BUNDLED_MODELS_DIR) : path.join(process.resourcesPath ?? "", "models");
+  try {
+    return dir && fs.statSync(dir).isDirectory() ? dir : null;
+  } catch {
+    return null;
+  }
+}
 let threads = 1;
 
 function loadSettings(): void {
@@ -115,6 +129,8 @@ function handleAppProtocol(request: Request): Response {
     if (!getSpeechModel(parts[0]) || parts.length < 2) return new Response("not found", { status: 404 });
     base = modelsDir;
     rel = parts.join("/");
+    // 따로 설치한 파일이 없으면 함께 담긴 모델(읽기 전용)에서 파일 단위로 찾는다
+    if (bundledDir && !fs.existsSync(path.resolve(modelsDir, rel))) base = bundledDir;
   }
   const target = path.resolve(base, rel);
   if (!insideDir(base, target) || !fs.existsSync(target) || !fs.statSync(target).isFile()) return new Response("not found", { status: 404 });
@@ -225,8 +241,11 @@ async function gpuNames(): Promise<string[]> {
 
 function pickDtype(modelId: string, device: string, requested: SpeechDtype | undefined): SpeechDtype {
   const model = getSpeechModel(modelId)!;
-  const have = installedDtypes(modelsDir, model);
-  if (!have.length) throw new Error("먼저 이 모델을 설치해 주세요.");
+  const have = installedDtypes(modelsDir, model, bundledDir);
+  if (!have.length) {
+    const problem = bundledState(bundledDir, model).problem;
+    throw new Error(problem || "먼저 이 모델을 설치해 주세요.");
+  }
   if (requested) {
     if (!have.includes(requested)) throw new Error(`${requested} 형식이 설치되어 있지 않아요.`);
     return requested;
@@ -241,8 +260,11 @@ async function runTranscribe(audio: Float32Array, optsIn: unknown): Promise<Tran
   if (!o.ok) throw new Error(o.error);
   const a = checkAudio(audio);
   if (!a.ok) throw new Error(a.error);
+  await bundledVerified(); // 함께 담긴 모델은 처음 한 번 sha256 확인이 끝난 뒤에만 쓴다
   const dtype = pickDtype(o.model.id, o.device, o.dtype);
-  return engine.transcribe({ modelId: o.model.id, device: o.device, dtype, audio: a.audio });
+  const modelsRoot = modelRootFor(modelsDir, bundledDir, o.model, dtype);
+  if (!modelsRoot) throw new Error("모델 폴더를 찾지 못했어요.");
+  return engine.transcribe({ modelId: o.model.id, device: o.device, dtype, audio: a.audio, modelsRoot });
 }
 
 function registerIpc(): void {
@@ -265,6 +287,7 @@ function registerIpc(): void {
         ramGB: Math.round((os.totalmem() / 2 ** 30) * 10) / 10,
         gpu: await gpuNames(),
         devices: availableDevices(process.platform),
+        hasBundledModels: modelStatus(modelsDir, bundledDir).some((m) => m.bundled.length > 0 || !!m.bundledProblem),
         serverUrl: settings.serverUrl,
         modelBaseUrl: settings.modelBaseUrl,
         trialMode: settings.trialMode,
@@ -279,19 +302,22 @@ function registerIpc(): void {
     "narae:open-server",
     guard(() => openServer()),
   );
-  ipcMain.handle("narae:models", guard(() => modelStatus(modelsDir)));
+  ipcMain.handle("narae:models", guard(() => modelStatus(modelsDir, bundledDir)));
   ipcMain.handle(
     "narae:install",
     guard(async (e, modelId: unknown, dtype: unknown) => {
       await installModel(modelsDir, settings, modelId, dtype, (p) => e.sender.send("narae:install-progress", p));
-      return modelStatus(modelsDir);
+      return modelStatus(modelsDir, bundledDir);
     }),
   );
   ipcMain.handle(
     "narae:remove",
     guard((_e, modelId: unknown) => {
+      const st = modelStatus(modelsDir, bundledDir).find((m) => m.id === modelId);
+      const refusal = st ? removeRefusal(st.userInstalled, st.bundled) : null;
+      if (refusal) throw new Error(refusal);
       removeModel(modelsDir, modelId);
-      return modelStatus(modelsDir);
+      return modelStatus(modelsDir, bundledDir);
     }),
   );
   ipcMain.handle(
@@ -329,6 +355,8 @@ void app.whenReady().then(() => {
   buildMenu();
   modelsDir = path.join(app.getPath("userData"), "models");
   fs.mkdirSync(modelsDir, { recursive: true });
+  bundledDir = findBundledDir();
+  void startBundledVerification(bundledDir, app.getPath("userData"), app.getVersion());
   threads = cpuThreads(os.cpus().length, settings.cpuThreads);
   engine = new EngineClient(path.join(__dirname, "engine.cjs"), { modelsDir, threads });
   setupSession();

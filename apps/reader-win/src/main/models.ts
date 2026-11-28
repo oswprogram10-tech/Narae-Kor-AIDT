@@ -6,7 +6,9 @@ import path from "node:path";
 import { net } from "electron";
 
 import { SPEECH_MODELS, speechModelFileUrl, speechModelFiles, type SpeechDtype, type SpeechModelInfo } from "../../../../src/core/speech";
+import { chooseModelSource, mergeModelState } from "../lib/bundled";
 import { allowConfigFromSettings, isRequestAllowed } from "../lib/allowlist";
+import { bundledState } from "./bundled";
 import type { InstallProgress, ModelStatus } from "../lib/api";
 import { isOptionalTrialFile, parseManifest, planInstall, verifyDownloaded, type ManifestFile } from "../lib/manifest";
 import type { ReaderSettings } from "../lib/settings";
@@ -29,28 +31,47 @@ function readMarker(dir: string): Marker | null {
   return null;
 }
 
-export function modelStatus(modelsDir: string): ModelStatus[] {
+function userInstalledDtypes(modelsDir: string, m: SpeechModelInfo): { dtypes: SpeechDtype[]; unverified: boolean } {
+  const dir = path.join(modelsDir, m.id);
+  const marker = readMarker(dir);
+  // 표시한 형식의 파일이 실제로 있는지도 확인(지워졌으면 설치 안 된 것으로)
+  const dtypes = (marker?.dtypes ?? []).filter((d) => speechModelFiles(m, d).filter((f) => f.startsWith("onnx/")).every((f) => fs.existsSync(path.join(dir, f))));
+  return { dtypes, unverified: !!marker?.unverified && dtypes.length > 0 };
+}
+
+/** 사용자가 따로 설치한 모델(modelsDir)과 설치 파일에 함께 담긴 모델(bundledDir, 읽기 전용)을 합친 상태 */
+export function modelStatus(modelsDir: string, bundledDir: string | null = null): ModelStatus[] {
   return SPEECH_MODELS.map((m) => {
-    const dir = path.join(modelsDir, m.id);
-    const marker = readMarker(dir);
-    // 표시한 형식의 파일이 실제로 있는지도 확인(지워졌으면 설치 안 된 것으로)
-    const installed = (marker?.dtypes ?? []).filter((d) => speechModelFiles(m, d).filter((f) => f.startsWith("onnx/")).every((f) => fs.existsSync(path.join(dir, f))));
+    const user = userInstalledDtypes(modelsDir, m);
+    const bundled = bundledState(bundledDir, m);
+    const merged = mergeModelState(user.dtypes, bundled.usable);
     return {
       id: m.id,
       label: m.label,
       tier: m.tier,
       dtypes: m.dtypes,
       sizeMB: m.sizeMB,
-      installed,
-      unverified: !!marker?.unverified && installed.length > 0,
+      installed: merged.installed,
+      userInstalled: merged.userInstalled,
+      bundled: merged.bundled,
+      bundledProblem: bundled.problem,
+      bundledChecking: bundled.checking,
+      unverified: user.unverified,
       license: m.license.name,
       optional: !!m.optional,
     };
   });
 }
 
-export function installedDtypes(modelsDir: string, model: SpeechModelInfo): SpeechDtype[] {
-  return modelStatus(modelsDir).find((s) => s.id === model.id)?.installed ?? [];
+export function installedDtypes(modelsDir: string, model: SpeechModelInfo, bundledDir: string | null = null): SpeechDtype[] {
+  return modelStatus(modelsDir, bundledDir).find((s) => s.id === model.id)?.installed ?? [];
+}
+
+/** 이 모델·형식을 불러올 '모델 폴더들의 윗 폴더'. 사용자가 설치한 것 우선, 없으면 함께 담긴 것. 둘 다 없으면 null. */
+export function modelRootFor(modelsDir: string, bundledDir: string | null, model: SpeechModelInfo, dtype: SpeechDtype): string | null {
+  const st = modelStatus(modelsDir, bundledDir).find((s) => s.id === model.id);
+  const src = chooseModelSource(dtype, st?.userInstalled ?? [], st?.bundled ?? []);
+  return src === "user" ? modelsDir : src === "bundled" ? bundledDir : null;
 }
 
 export function removeModel(modelsDir: string, modelId: unknown): void {

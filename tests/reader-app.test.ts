@@ -1,6 +1,14 @@
 // 낭독 도우미 윈도우 앱(apps/reader-win)의 순수 로직 시험: 허용 목록, 입력 검사, manifest 검증, 설정 읽기, 장치 순서.
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
 import { describe, expect, it } from "vitest";
 
+
+import { bundledState, bundledVerified, startBundledVerification } from "../apps/reader-win/src/main/bundled";
+import { chooseModelSource, compareBundledSizes, mergeModelState, removeRefusal } from "../apps/reader-win/src/lib/bundled";
 import { allowConfigFromSettings, isNavigationAllowed, isPermissionAllowed, isRequestAllowed } from "../apps/reader-win/src/lib/allowlist";
 import { HOME_URL, resolveServerUrl, startUrl } from "../apps/reader-win/src/lib/open";
 import { availableDevices, cpuThreads, deviceOrder, perMinuteSeconds } from "../apps/reader-win/src/lib/device";
@@ -260,5 +268,178 @@ describe("국어나래 열기·시작 옵션", () => {
     expect(r.ok && isNavigationAllowed(r.url, c)).toBe(true);
     expect(isNavigationAllowed(HOME_URL, c)).toBe(true);
     expect(isNavigationAllowed("https://evil.example/", c)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------- 함께 담긴 모델
+
+function makeModel(root: string, id: string, opts: { fp16?: boolean; tamper?: "size" | "sha" } = {}): void {
+  const dir = path.join(root, id);
+  const model = getSpeechModel(id)!;
+  const files: Array<{ path: string; bytes: number; sha256: string }> = [];
+  const put = (rel: string, body: string, manifestBody = body) => {
+    const to = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.writeFileSync(to, body);
+    files.push({ path: rel, bytes: Buffer.byteLength(manifestBody), sha256: createHash("sha256").update(manifestBody).digest("hex") });
+  };
+  for (const f of speechModelFiles(model, "q8")) {
+    const body = `q8-${f}`;
+    if (opts.tamper === "size" && f.endsWith("encoder_model_quantized.onnx")) put(f, body + "extra", body);
+    else if (opts.tamper === "sha" && f.endsWith("encoder_model_quantized.onnx")) put(f, "xxxx" + body.slice(4), body);
+    else put(f, body);
+  }
+  put("MODEL_CARD.md", "NIA");
+  put("LICENSE.txt", "MIT");
+  // manifest 에는 fp16 도 적혀 있지만 파일은 안 담긴 상태(export 폴더의 manifest 를 그대로 둔 경우)
+  for (const f of speechModelFiles(model, "fp16").filter((x) => x.startsWith("onnx/"))) {
+    files.push({ path: f, bytes: 5, sha256: "0".repeat(64) });
+    if (opts.fp16) fs.writeFileSync(path.join(dir, f), "fp16!");
+  }
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ id, files }));
+}
+function tmp(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "narae-bundled-"));
+}
+
+describe("함께 담긴 모델: 두 위치 합치기", () => {
+  it("사용자가 따로 설치한 것을 먼저, 없으면 함께 담긴 것", () => {
+    expect(chooseModelSource("q8", ["q8"], ["q8"])).toBe("user");
+    expect(chooseModelSource("q8", [], ["q8"])).toBe("bundled");
+    expect(chooseModelSource("fp16", ["q8"], ["q8"])).toBeNull();
+    expect(chooseModelSource("fp16", ["fp16"], ["q8"])).toBe("user");
+    expect(chooseModelSource("q8", [], [])).toBeNull();
+  });
+  it("상태는 합치되 누가 갖고 있는지 구분한다", () => {
+    expect(mergeModelState([], ["q8"])).toEqual({ installed: ["q8"], userInstalled: [], bundled: ["q8"] });
+    expect(mergeModelState(["fp16"], ["q8"])).toEqual({ installed: ["q8", "fp16"], userInstalled: ["fp16"], bundled: ["q8"] });
+    expect(mergeModelState([], [])).toEqual({ installed: [], userInstalled: [], bundled: [] });
+  });
+  it("함께 담긴 것만 있으면 지우기를 거절한다", () => {
+    expect(removeRefusal([], ["q8"])).toMatch(/함께 담긴/);
+    expect(removeRefusal(["q8"], ["q8"])).toBeNull();
+    expect(removeRefusal([], [])).toBeNull();
+  });
+  it("manifest 크기와 다르면 문제로 본다", () => {
+    const m = getSpeechModel("narae-asr-lite")!;
+    const manifest = { files: speechModelFiles(m, "q8").map((f) => ({ path: f, bytes: 10, sha256: "a".repeat(64) })) };
+    expect(compareBundledSizes(m, "q8", manifest, () => 10)).toBeNull();
+    expect(compareBundledSizes(m, "q8", manifest, (r) => (r.endsWith("tokenizer.json") ? 11 : 10))).toMatch(/크기가 달라요/);
+    expect(compareBundledSizes(m, "q8", manifest, (r) => (r.endsWith("vocab.json") ? null : 10))).toMatch(/없어요/);
+    expect(compareBundledSizes(m, "q8", { files: [] }, () => 10)).toMatch(/manifest/);
+  });
+});
+
+describe("함께 담긴 모델: 폴더 읽기", () => {
+  it("q8 만 담긴 폴더는 q8 만 쓸 수 있고 fp16 은 담긴 것으로 보지 않는다", async () => {
+    const root = tmp();
+    makeModel(root, "narae-asr-lite");
+    const model = getSpeechModel("narae-asr-lite")!;
+    expect(bundledState(null, model).usable).toEqual([]);
+    expect(bundledState(path.join(root, "없음"), model).usable).toEqual([]);
+    const before = bundledState(root, model);
+    expect(before).toMatchObject({ usable: ["q8"], problem: "", checking: true });
+    const ud = tmp();
+    await startBundledVerification(root, ud, "1.0.0");
+    await bundledVerified();
+    expect(bundledState(root, model)).toMatchObject({ usable: ["q8"], problem: "", checking: false });
+    expect(bundledState(root, getSpeechModel("narae-asr-standard")!).usable).toEqual([]);
+    // 확인 결과를 기억한다(참/거짓 표시만)
+    expect(JSON.parse(fs.readFileSync(path.join(ud, "bundled-check.json"), "utf8"))["narae-asr-lite|q8"]).toBeTypeOf("string");
+  });
+  it("크기가 manifest 와 다르면 쓰지 않고 안내한다", () => {
+    const root = tmp();
+    makeModel(root, "narae-asr-standard", { tamper: "size" });
+    const st = bundledState(root, getSpeechModel("narae-asr-standard")!);
+    expect(st.usable).toEqual([]);
+    expect(st.problem).toMatch(/크기가 달라요/);
+  });
+  it("내용이 manifest 의 sha256 과 다르면(크기는 같아도) 확인 뒤 쓰지 않는다", async () => {
+    const root = tmp();
+    makeModel(root, "narae-asr-lite", { tamper: "sha" });
+    const model = getSpeechModel("narae-asr-lite")!;
+    expect(bundledState(root, model).usable).toEqual(["q8"]); // 크기만 보면 통과
+    await startBundledVerification(root, tmp(), "1.0.0");
+    await bundledVerified();
+    const st = bundledState(root, model);
+    expect(st.usable).toEqual([]);
+    expect(st.problem).toMatch(/sha256/);
+  });
+  it("manifest 가 없으면 쓰지 않는다", () => {
+    const root = tmp();
+    makeModel(root, "narae-asr-lite");
+    fs.rmSync(path.join(root, "narae-asr-lite", "manifest.json"));
+    expect(bundledState(root, getSpeechModel("narae-asr-lite")!)).toMatchObject({ usable: [], problem: expect.stringMatching(/manifest/) });
+  });
+});
+
+// ---------------------------------------------------------------- 모델 담는 빌드 스크립트
+
+describe("bundle-models 스크립트", async () => {
+  const script = await import("../apps/reader-win/scripts/bundle-models.mjs");
+  it("인자 검사", () => {
+    expect(script.parseArgs([])).toHaveProperty("error");
+    expect(script.parseArgs(["--edition", "x", "--models", "a"])).toHaveProperty("error");
+    expect(script.parseArgs(["--edition", "student"])).toHaveProperty("error");
+    expect(script.parseArgs(["--edition", "student", "--models"])).toHaveProperty("error");
+    expect(script.parseArgs(["--edition", "student", "--models", "a", "--zzz"])).toHaveProperty("error");
+    expect(script.parseArgs(["--edition", "teacher", "--models", "D:\\한글 폴더\\export", "--dry-run"])).toEqual({
+      args: { edition: "teacher", models: "D:\\한글 폴더\\export", dryRun: true, outDir: null },
+    });
+    expect(script.EDITIONS.student.models).toEqual(["narae-asr-lite", "narae-asr-standard"]);
+    expect(script.EDITIONS.teacher.models).toContain("narae-asr-pro");
+  });
+  it("CI·GitHub Actions 에서는 거절한다", async () => {
+    expect(script.ciRefusal({ CI: "true" })).toMatch(/국외/);
+    expect(script.ciRefusal({ GITHUB_ACTIONS: "true" })).toMatch(/국외/);
+    expect(script.ciRefusal({ CI: "false" })).toBeNull();
+    expect(script.ciRefusal({})).toBeNull();
+    await expect(script.main(["--edition", "student", "--models", "x", "--dry-run"], { CI: "true" })).rejects.toThrow(/국외/);
+  });
+  const out = () => path.join(tmp(), "한글 공백 폴더");
+  it("가짜 모델로 q8 만 준비 폴더에 복사한다(fp16 제외, 설명서·라이선스 포함)", async () => {
+    const exp = tmp();
+    makeModel(exp, "narae-asr-lite", { fp16: true });
+    makeModel(exp, "narae-asr-standard", { fp16: true });
+    const dir = out();
+    const r = await script.main(["--edition", "student", "--models", exp, "--out", dir, "--dry-run"], {});
+    const lite = path.join(dir, "models", "narae-asr-lite");
+    expect(fs.existsSync(path.join(lite, "onnx", "encoder_model_quantized.onnx"))).toBe(true);
+    expect(fs.existsSync(path.join(lite, "onnx", "encoder_model_fp16.onnx"))).toBe(false);
+    expect(fs.existsSync(path.join(lite, "MODEL_CARD.md"))).toBe(true);
+    expect(fs.existsSync(path.join(lite, "LICENSE.txt"))).toBe(true);
+    expect(fs.existsSync(path.join(dir, "models", "narae-asr-pro"))).toBe(false);
+    const cfgJson = JSON.parse(fs.readFileSync(r.cfgFile, "utf8"));
+    expect(cfgJson.extraResources[0]).toMatchObject({ to: "models", from: path.join(dir, "models") });
+    expect(cfgJson.win.artifactName).toBe("narae-reader-student-setup-${version}.${ext}");
+    expect(cfgJson.productName).toBe("국어나래 낭독 도우미");
+    // 앱 쪽 판단: fp16 은 담긴 것으로 보이지 않고 q8 만 쓸 수 있다
+    await startBundledVerification(path.join(dir, "models"), tmp(), "1.0.0");
+    await bundledVerified();
+    expect(bundledState(path.join(dir, "models"), getSpeechModel("narae-asr-lite")!).usable).toEqual(["q8"]);
+  });
+  it("교사용은 pro 가 없으면 멈추고 준비 폴더를 남기지 않는다", async () => {
+    const exp = tmp();
+    makeModel(exp, "narae-asr-lite");
+    makeModel(exp, "narae-asr-standard");
+    const dir = out();
+    await expect(script.main(["--edition", "teacher", "--models", exp, "--out", dir, "--dry-run"], {})).rejects.toThrow(/narae-asr-pro/);
+    expect(fs.existsSync(path.join(dir, "models"))).toBe(false);
+  });
+  it("sha256 이나 크기가 manifest 와 다르면 멈춘다", async () => {
+    for (const tamper of ["sha", "size"] as const) {
+      const exp = tmp();
+      makeModel(exp, "narae-asr-lite", { tamper });
+      makeModel(exp, "narae-asr-standard");
+      const dir = out();
+      await expect(script.main(["--edition", "student", "--models", exp, "--out", dir, "--dry-run"], {})).rejects.toThrow(tamper === "sha" ? /sha256/ : /크기/);
+      expect(fs.existsSync(path.join(dir, "models"))).toBe(false);
+    }
+  });
+  it("워크플로는 모델을 담지 않는다", () => {
+    const yml = fs.readFileSync(path.join(__dirname, "..", ".github", "workflows", "reader-win.yml"), "utf8");
+    expect(yml).not.toMatch(/bundle-models|dist:win:(student|teacher)|--models|extraResources/);
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "apps", "reader-win", "package.json"), "utf8"));
+    expect(pkg.build.extraResources).toBeUndefined();
   });
 });
