@@ -65,6 +65,9 @@ async function showInfo(): Promise<void> {
   for (const w of info.settingsWarnings) lines.push(w);
   $("settings-note").textContent = lines.join(" ");
   $("trial-warn").hidden = !info.trialMode;
+  const openBtn = $<HTMLButtonElement>("btn-open-server");
+  openBtn.hidden = !info.serverUrl;
+  $("open-note").textContent = info.serverUrl ? `열 주소: ${info.serverUrl}` : `설정 파일에 웹 서버 주소(serverUrl)를 넣으면 여기서 국어나래를 열 수 있어요. 설정 파일: ${info.settingsPath}`;
   if (!info.devices.includes("dml")) {
     const chk = $<HTMLInputElement>("chk-dml");
     chk.checked = false;
@@ -387,6 +390,11 @@ async function copyNumbers(): Promise<void> {
 }
 
 // ------------------------------------------------------------ 시작
+$("btn-open-server").addEventListener("click", () => {
+  api.openServer().catch((e) => {
+    $("open-note").textContent = errText(e);
+  });
+});
 $("btn-rec").addEventListener("click", () => void onRecord());
 $("btn-stop").addEventListener("click", () => void onStop());
 $("file-wav").addEventListener("change", (e) => void onFile(e));

@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import { allowConfigFromSettings, isNavigationAllowed, isPermissionAllowed, isRequestAllowed } from "../apps/reader-win/src/lib/allowlist";
+import { HOME_URL, resolveServerUrl, startUrl } from "../apps/reader-win/src/lib/open";
 import { availableDevices, cpuThreads, deviceOrder, perMinuteSeconds } from "../apps/reader-win/src/lib/device";
 import { isOptionalTrialFile, isSafeRelPath, parseManifest, planInstall, verifyDownloaded } from "../apps/reader-win/src/lib/manifest";
 import { normalizeBaseUrl, normalizeOrigin, parseSettings, parseSettingsText } from "../apps/reader-win/src/lib/settings";
@@ -225,5 +226,39 @@ describe("장치 순서와 스레드", () => {
   it("1분 낭독 환산", () => {
     expect(perMinuteSeconds(0.25)).toBe(15);
     expect(perMinuteSeconds(0.1234)).toBe(7.4);
+  });
+});
+
+describe("국어나래 열기·시작 옵션", () => {
+  it("openServerOnStart는 기본 false, boolean만 받고 그 외는 경고", () => {
+    expect(parseSettings(null).settings.openServerOnStart).toBe(false);
+    expect(parseSettings({ serverUrl: "https://narae.school.kr", openServerOnStart: true }).settings.openServerOnStart).toBe(true);
+    const bad = parseSettings({ openServerOnStart: "yes" });
+    expect(bad.settings.openServerOnStart).toBe(false);
+    expect(bad.warnings.some((w) => w.includes("openServerOnStart"))).toBe(true);
+  });
+  it("serverUrl 없이 openServerOnStart만 켜면 경고하고 앱 화면으로 시작", () => {
+    const r = parseSettings({ openServerOnStart: true });
+    expect(r.warnings.some((w) => w.includes("serverUrl"))).toBe(true);
+    expect(startUrl(r.settings)).toBe(HOME_URL);
+  });
+  it("열기는 serverUrl이 없으면 거절, 있으면 설정의 주소만", () => {
+    expect(resolveServerUrl(parseSettings(null).settings).ok).toBe(false);
+    expect(resolveServerUrl(parseSettings({ serverUrl: "ftp://x" }).settings).ok).toBe(false);
+    expect(resolveServerUrl(parseSettings({ serverUrl: "http://evil.example/" }).settings).ok).toBe(false);
+    const r = resolveServerUrl(parseSettings({ serverUrl: "https://narae.school.kr/app" }).settings);
+    expect(r).toEqual({ ok: true, url: "https://narae.school.kr/app/" });
+  });
+  it("시작 주소: 옵션이 꺼져 있으면 앱 화면, 켜져 있고 serverUrl이 있으면 웹", () => {
+    expect(startUrl(parseSettings({ serverUrl: "https://narae.school.kr" }).settings)).toBe(HOME_URL);
+    expect(startUrl(parseSettings({ serverUrl: "https://narae.school.kr", openServerOnStart: true }).settings)).toBe("https://narae.school.kr/");
+  });
+  it("열 주소는 항상 이동 허용 목록 안", () => {
+    const s = parseSettings({ serverUrl: "http://localhost:3150/" }).settings;
+    const c = allowConfigFromSettings(s);
+    const r = resolveServerUrl(s);
+    expect(r.ok && isNavigationAllowed(r.url, c)).toBe(true);
+    expect(isNavigationAllowed(HOME_URL, c)).toBe(true);
+    expect(isNavigationAllowed("https://evil.example/", c)).toBe(false);
   });
 });

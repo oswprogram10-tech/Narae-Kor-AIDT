@@ -12,6 +12,8 @@ export interface ReaderSettings {
   trialModelPaths: Record<string, string>;
   /** 인식 CPU 스레드 수. null이면 물리 코어 어림 */
   cpuThreads: number | null;
+  /** true이고 serverUrl이 있으면 앱을 켜자마자 국어나래 웹 화면을 연다(기본 false) */
+  openServerOnStart: boolean;
 }
 
 export const DEFAULT_SETTINGS: ReaderSettings = {
@@ -21,6 +23,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   trialMode: false,
   trialModelPaths: {},
   cpuThreads: null,
+  openServerOnStart: false,
 };
 
 function isLoopback(host: string): boolean {
@@ -91,11 +94,16 @@ export function parseSettings(raw: unknown): ParsedSettings {
       else warnings.push(`trialModelPaths의 "${k}" 값이 맞지 않아서 뺐어요.`);
     }
   }
+  if (r.openServerOnStart !== undefined) {
+    if (typeof r.openServerOnStart === "boolean") s.openServerOnStart = r.openServerOnStart;
+    else warnings.push("openServerOnStart는 true 또는 false여야 해요.");
+  }
   if (r.cpuThreads !== undefined && r.cpuThreads !== null) {
     const n = Number(r.cpuThreads);
     if (Number.isInteger(n) && n >= 1 && n <= 64) s.cpuThreads = n;
     else warnings.push("cpuThreads는 1~64 사이 정수여야 해요.");
   }
+  if (s.openServerOnStart && !s.serverUrl) warnings.push("openServerOnStart를 쓰려면 serverUrl도 넣어야 해요.");
   return { settings: s, warnings };
 }
 

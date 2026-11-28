@@ -6,9 +6,10 @@ import { Readable } from "node:stream";
 
 import { app, BrowserWindow, ipcMain, Menu, protocol, session, type IpcMainInvokeEvent } from "electron";
 
-import { allowConfigFromSettings, APP_ORIGIN, APP_SCHEME, isNavigationAllowed, isPermissionAllowed, isRequestAllowed, type AllowConfig } from "../lib/allowlist";
+import { allowConfigFromSettings, APP_SCHEME, isNavigationAllowed, isPermissionAllowed, isRequestAllowed, type AllowConfig } from "../lib/allowlist";
 import type { BenchmarkOptions, DeviceInfo, TranscribeOptions, TranscribeResult } from "../lib/api";
 import { availableDevices, cpuThreads } from "../lib/device";
+import { HOME_URL, resolveServerUrl, startUrl } from "../lib/open";
 import { parseSettingsText, type ReaderSettings } from "../lib/settings";
 import { synthSpeechLike } from "../lib/synth";
 import { checkAudio, checkBenchmarkSeconds, checkDtype, checkModelId, checkTranscribeOptions } from "../lib/validate";
@@ -63,7 +64,7 @@ function loadSettings(): void {
     // 파일이 없으면 기본값으로 빈 설정 파일을 만들어 둔다(교사가 찾아서 고칠 수 있게)
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify({ serverUrl: "", modelBaseUrl: "", modelRedirectOrigins: [], trialMode: false, trialModelPaths: {} }, null, 2) + "\n", { flag: "wx" });
+      fs.writeFileSync(file, JSON.stringify({ serverUrl: "", modelBaseUrl: "", modelRedirectOrigins: [], trialMode: false, trialModelPaths: {}, openServerOnStart: false }, null, 2) + "\n", { flag: "wx" });
     } catch {
       /* 만들지 못해도 기본값으로 동작 */
     }
@@ -153,9 +154,54 @@ function createWindow(): BrowserWindow {
       spellcheck: false,
     },
   });
+  mainWindow = win;
+  win.on("closed", () => {
+    if (mainWindow === win) mainWindow = null;
+  });
   win.once("ready-to-show", () => win.show());
-  void win.loadURL(`${APP_ORIGIN}/index.html`);
+  void win.loadURL(startUrl(settings));
   return win;
+}
+
+let mainWindow: BrowserWindow | null = null;
+
+/** 같은 창을 설정의 serverUrl로 옮긴다. 주소는 항상 설정에서 가져오고 호출한 쪽이 정하지 못한다. */
+function openServer(): void {
+  const r = resolveServerUrl(settings);
+  if (!r.ok) throw new Error(r.error);
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  void mainWindow.loadURL(r.url);
+}
+
+function openHome(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  void mainWindow.loadURL(HOME_URL);
+}
+
+function buildMenu(): void {
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      {
+        label: "화면",
+        submenu: [
+          { label: "낭독 도우미 화면으로", accelerator: "CommandOrControl+Shift+H", click: () => openHome() },
+          {
+            label: "국어나래 열기",
+            accelerator: "CommandOrControl+Shift+N",
+            click: () => {
+              try {
+                openServer();
+              } catch {
+                /* serverUrl이 없으면 아무 일도 하지 않아요(앱 화면에 안내가 있어요) */
+              }
+            },
+          },
+          { type: "separator" },
+          { label: "끝내기", role: "quit" },
+        ],
+      },
+    ]),
+  );
 }
 
 function trusted(e: IpcMainInvokeEvent): boolean {
@@ -222,11 +268,16 @@ function registerIpc(): void {
         serverUrl: settings.serverUrl,
         modelBaseUrl: settings.modelBaseUrl,
         trialMode: settings.trialMode,
+        openServerOnStart: settings.openServerOnStart,
         settingsPath: path.join(app.getPath("userData"), "settings.json"),
         settingsWarnings,
         cpuThreads: threads,
       };
     }),
+  );
+  ipcMain.handle(
+    "narae:open-server",
+    guard(() => openServer()),
   );
   ipcMain.handle("narae:models", guard(() => modelStatus(modelsDir)));
   ipcMain.handle(
@@ -274,8 +325,8 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 
 void app.whenReady().then(() => {
-  Menu.setApplicationMenu(null);
   loadSettings();
+  buildMenu();
   modelsDir = path.join(app.getPath("userData"), "models");
   fs.mkdirSync(modelsDir, { recursive: true });
   threads = cpuThreads(os.cpus().length, settings.cpuThreads);

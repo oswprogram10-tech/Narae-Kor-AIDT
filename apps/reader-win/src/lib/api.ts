@@ -18,6 +18,7 @@ export interface DeviceInfo {
   serverUrl: string;
   modelBaseUrl: string;
   trialMode: boolean;
+  openServerOnStart: boolean;
   settingsPath: string;
   settingsWarnings: string[];
   cpuThreads: number;
@@ -80,5 +81,7 @@ export interface NaraeSpeechApi {
   remove(modelId: string): Promise<ModelStatus[]>;
   transcribe(audio16k: Float32Array, opts: TranscribeOptions): Promise<TranscribeResult>;
   benchmark(opts: BenchmarkOptions): Promise<TranscribeResult>;
+  /** 같은 창에서 설정의 serverUrl(국어나래)을 연다. 주소를 인자로 받지 않는다. */
+  openServer(): Promise<void>;
   onInstallProgress(cb: (p: InstallProgress) => void): () => void;
 }

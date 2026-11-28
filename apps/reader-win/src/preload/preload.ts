@@ -38,6 +38,7 @@ const api: NaraeSpeechApi = {
     if (!s.ok) fail(s.error);
     return ipcRenderer.invoke("narae:benchmark", { modelId: o.model.id, device: o.device, dtype: o.dtype, seconds: s.seconds });
   },
+  openServer: () => ipcRenderer.invoke("narae:open-server"),
   onInstallProgress: (cb) => {
     const handler = (_e: unknown, p: InstallProgress) => cb(p);
     ipcRenderer.on("narae:install-progress", handler);
