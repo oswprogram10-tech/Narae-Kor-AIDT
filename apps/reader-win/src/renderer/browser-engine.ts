@@ -1,7 +1,7 @@
 // 브라우저 엔진(WASM): 앱에 함께 묶은 transformers.js 웹 빌드를 이 화면 안에서 돌린다. 외부 CDN을 쓰지 않는다(wasm 파일도 /ort/ 로컬).
 // 설정은 src/core/local/runtime.ts(웹 모듈)와 같은 방식이다.
 import type { TranscribeResult } from "../lib/api";
-import type { SpeechDtype } from "../../../../src/core/speech";
+import { collapseRepeats, whisperCallOptions, type SpeechDtype } from "../../../../src/core/speech";
 
 type Tf = typeof import("@huggingface/transformers");
 type Asr = (audio: Float32Array, opts: Record<string, unknown>) => Promise<{ text: string } | Array<{ text: string }>>;
@@ -38,13 +38,15 @@ export async function browserTranscribe(modelId: string, dtype: SpeechDtype, aud
     pipes.set(key, p);
     loadSeconds = (performance.now() - t0) / 1000;
   }
-  const opts = p.modelType === "whisper" ? { language: "korean", task: "transcribe", chunk_length_s: 30, stride_length_s: 5 } : {};
+  const audioSeconds = audio.length / 16000;
+  const isWhisper = p.modelType === "whisper";
+  const opts = isWhisper ? whisperCallOptions(audioSeconds) : {};
   const t1 = performance.now();
   const res = await p.run(audio, opts);
   const seconds = (performance.now() - t1) / 1000;
-  const audioSeconds = audio.length / 16000;
+  const raw = String(Array.isArray(res) ? res[0]?.text : res.text).trim();
   return {
-    text: String(Array.isArray(res) ? res[0]?.text : res.text).trim(),
+    text: isWhisper ? collapseRepeats(raw).text : raw,
     seconds: Math.round(seconds * 1000) / 1000,
     audioSeconds: Math.round(audioSeconds * 100) / 100,
     rtf: Math.round((seconds / audioSeconds) * 10000) / 10000,

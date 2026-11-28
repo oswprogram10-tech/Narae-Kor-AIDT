@@ -19,8 +19,15 @@
 //   --cache <폴더>         HF 에서 받은 파일을 둘 곳(기본: 시스템 임시 폴더 안 narae-asr-cache). 모델 파일을 저장소 안에 두지 마세요
 //   --remote-host <주소>   HF 대신 쓸 서버 주소(국내 미러나 막힌 네트워크용, 끝에 / 필수)
 //   --out <파일.json>      숫자 결과를 저장
+//   --decode guard|plain   Whisper 디코딩(기본 guard). guard = 앱과 같은 호출 옵션(소리 길이에 따른 max_new_tokens) + 반복 후처리(collapseRepeats),
+//                          plain = 예전 옵션(상한 없음)·후처리 없음(이전 결과 재현용). 전/후 비교는 같은 평가 묶음으로 두 번 돌려 보세요
+//   --no-repeat-ngram N    no_repeat_ngram_size 를 모델에 전달(기본 끔). 아이가 되풀이해 읽은 말도 지울 수 있으니 숫자로 확인 후에만
+//   --repetition-penalty P repetition_penalty 를 전달(기본 끔, 1보다 커야 적용)
+//   --max-tokens-per-sec X guard 의 초당 토큰 상한(기본 16)
 //   --show-examples N      정답과 인식 결과 글 N개를 내 화면에만 보여 줘요(기본: 글은 출력하지 않아요)
 // 전사 글은 기본으로 출력도 저장도 하지 않아요(아동 음성 약관). 숫자만 나와요.
+// 표 아래 '진단' 줄: 반복 후처리가 바꾼(plain 이면 바꿨을) 발화 수, 과잉 출력 발화 수(띄어쓰기 뺀 인식 글자 수 > 정답 글자 수×1.5+5),
+// 끼워 넣은 어절 총수, 과잉 출력 발화를 뺀 CER. 반복 루프가 CER 을 올렸는지 가늠하는 숫자예요.
 //
 // 모델 하나당 프로세스 하나로 실행하세요(최대 메모리는 프로세스 전체의 최댓값이에요).
 import fs from "node:fs";
@@ -28,10 +35,11 @@ import os from "node:os";
 import path from "node:path";
 
 import { alignEojeol, charErrorRate } from "../src/core/fluency/index.ts";
+import { DEFAULT_MAX_TOKENS_PER_SEC, collapseRepeats, whisperCallOptions } from "../src/core/speech/decode.ts";
 
 // ---------------------------------------------------------------- 인자
 const argv = process.argv.slice(2);
-const opt = { dtype: "q8", warmup: 1, minute: true, showExamples: 0, limit: 0 };
+const opt = { decode: "guard", dtype: "q8", warmup: 1, minute: true, showExamples: 0, limit: 0 };
 const flags = {
   "--model": (v) => (opt.model = v),
   "--eval": (v) => (opt.eval = v),
@@ -45,6 +53,10 @@ const flags = {
   "--remote-host": (v) => (opt.remoteHost = v),
   "--out": (v) => (opt.out = v),
   "--show-examples": (v) => (opt.showExamples = Number(v)),
+  "--decode": (v) => (opt.decode = v),
+  "--no-repeat-ngram": (v) => (opt.noRepeatNgram = Number(v)),
+  "--repetition-penalty": (v) => (opt.repetitionPenalty = Number(v)),
+  "--max-tokens-per-sec": (v) => (opt.maxTokensPerSec = Number(v)),
 };
 for (let i = 0; i < argv.length; i++) {
   if (argv[i] === "--no-minute") opt.minute = false;
@@ -60,6 +72,16 @@ for (let i = 0; i < argv.length; i++) {
 if (!opt.model || (!opt.eval && !(opt.audioDir && opt.refs))) {
   console.error("필요한 것: --model <폴더|HF id> 와 --eval <eval.jsonl> (또는 --audio-dir + --refs). 자세한 설명은 --help");
   process.exit(1);
+}
+if (opt.decode !== "guard" && opt.decode !== "plain") {
+  console.error("--decode 는 guard 또는 plain 이에요.");
+  process.exit(1);
+}
+for (const k of ["noRepeatNgram", "repetitionPenalty", "maxTokensPerSec"]) {
+  if (opt[k] !== undefined && !Number.isFinite(opt[k])) {
+    console.error("--no-repeat-ngram, --repetition-penalty, --max-tokens-per-sec 는 숫자예요.");
+    process.exit(1);
+  }
 }
 // 논리 스레드의 절반을 물리 코어로 어림(5625U: 12 → 6). 정확하지 않으니 --threads 로 직접 주면 좋아요.
 const threads = opt.threads > 0 ? opt.threads : Math.max(1, Math.floor(os.cpus().length / 2));
@@ -184,20 +206,37 @@ const pipe = await tf.pipeline("automatic-speech-recognition", modelName, {
 });
 const loadSec = (performance.now() - tLoad) / 1000;
 const modelType = pipe.model?.config?.model_type ?? "";
-const callOpts = modelType === "whisper" ? { language: "korean", task: "transcribe", chunk_length_s: 30, stride_length_s: 5 } : {};
+const isWhisper = modelType === "whisper";
+const guard = opt.decode === "guard";
+const plainOpts = { language: "korean", task: "transcribe", chunk_length_s: 30, stride_length_s: 5 };
+const extra = {};
+if (opt.noRepeatNgram > 0) extra.no_repeat_ngram_size = Math.floor(opt.noRepeatNgram);
+if (opt.repetitionPenalty > 1) extra.repetition_penalty = opt.repetitionPenalty;
+const decodeLabel = `${opt.decode}${guard ? ` (max ${opt.maxTokensPerSec ?? DEFAULT_MAX_TOKENS_PER_SEC}토큰/초)` : ""}${opt.noRepeatNgram > 0 ? ` no_repeat_ngram=${opt.noRepeatNgram}` : ""}${opt.repetitionPenalty > 1 ? ` repetition_penalty=${opt.repetitionPenalty}` : ""}`;
 
+// 원본(raw)과 후처리 뒤(text)를 함께 돌려줘요. plain 은 후처리를 적용하지 않지만, 바꿨을 발화 수는 진단에 써요.
 async function transcribe(audio) {
+  const callOpts = !isWhisper
+    ? {}
+    : guard
+      ? { ...whisperCallOptions(audio.length / 16000, { noRepeatNgram: opt.noRepeatNgram, repetitionPenalty: opt.repetitionPenalty, maxTokensPerSec: opt.maxTokensPerSec }) }
+      : { ...plainOpts, ...extra };
   const res = await pipe(audio, callOpts);
-  return String(Array.isArray(res) ? res[0].text : res.text).trim();
+  const raw = String(Array.isArray(res) ? res[0].text : res.text).trim();
+  const c = isWhisper ? collapseRepeats(raw) : { text: raw, collapsed: false };
+  return { text: guard ? c.text : raw, collapsed: c.collapsed };
 }
 
 for (let i = 0; i < opt.warmup; i++) await transcribe(audios[i % audios.length]);
 const rssAfterWarmup = process.resourceUsage().maxRSS / 1024;
 
 const hyps = [];
+let collapsedUtterances = 0;
 const t0 = performance.now();
 for (let i = 0; i < audios.length; i++) {
-  hyps.push(await transcribe(audios[i]));
+  const r = await transcribe(audios[i]);
+  hyps.push(r.text);
+  if (r.collapsed) collapsedUtterances++;
   if ((i + 1) % 20 === 0) console.error(`  ${i + 1}/${audios.length}`);
 }
 const inferSec = (performance.now() - t0) / 1000;
@@ -228,6 +267,19 @@ const maxRssMB = process.resourceUsage().maxRSS / 1024;
 
 // ---------------------------------------------------------------- 출력
 const sc = score(items, hyps);
+// 진단(숫자만): 반복 루프·끼워 넣기 때문에 글자 오류가 부풀었는지 본다.
+const len = (s) => Array.from(nospace(s)).length;
+const overIdx = items.map((it, i) => (len(hyps[i]) > len(it.text) * 1.5 + 5 ? i : -1)).filter((i) => i >= 0);
+const overSet = new Set(overIdx);
+const keep = items.map((_, i) => i).filter((i) => !overSet.has(i));
+const insertedEojeols = items.reduce((sum, it, i) => sum + alignEojeol(it.text, hyps[i]).insertions.length, 0);
+const diag = {
+  decode: decodeLabel,
+  repeatCollapsedUtterances: collapsedUtterances, // guard: 후처리가 실제로 바꾼 발화 수 / plain: 후처리를 했다면 바뀌었을 발화 수
+  overOutputUtterances: overIdx.length,
+  insertedEojeols,
+  cerWithoutOverOutput: keep.length ? score(keep.map((i) => items[i]), keep.map((i) => hyps[i])).cer : null,
+};
 const modelBytes = isDir
   ? (() => {
       let sum = 0;
@@ -253,12 +305,16 @@ const result = {
   maxRssAfterWarmupMB: Math.round(rssAfterWarmup),
   modelMB: modelBytes === null ? null : Math.round(modelBytes / 2 ** 20),
   ...sc,
+  diagnosis: diag,
 };
-console.log(`\n모델 ${result.model} (${result.modelType}, ${result.dtype}) | 스레드 ${threads} | ${result.cpu} (논리 ${result.logicalCpus})`);
+console.log(`\n모델 ${result.model} (${result.modelType}, ${result.dtype}) | decode ${decodeLabel} | 스레드 ${threads} | ${result.cpu} (논리 ${result.logicalCpus})`);
 console.log("| 발화 | 소리(초) | CER | 어절 WER(띄어쓰기 무시) | 오경보율 어절 | 오경보율 발화 | RTF | 1분 낭독 환산(초) | 1분 실측(초) | 불러오기(초) | 최대 메모리(MB) |");
 console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
 console.log(
   `| ${result.utterances} | ${result.audioSeconds} | ${result.cer} | ${result.wer} | ${result.falseAlarmEojeol} | ${result.falseAlarmUtterance} | ${result.rtf} | ${result.secPerMinuteAudio} | ${result.measuredMinuteSeconds ?? "-"} | ${result.loadSeconds} | ${result.maxRssMB} |`,
+);
+console.log(
+  `진단: 반복 ${guard ? "후처리가 바꾼" : "후처리를 했다면 바뀔"} 발화 ${diag.repeatCollapsedUtterances}/${sc.n} | 과잉 출력 발화 ${diag.overOutputUtterances}/${sc.n} | 끼워 넣은 어절 ${diag.insertedEojeols} | 과잉 출력 뺀 CER ${diag.cerWithoutOverOutput ?? "-"} (뺀 발화 ${keep.length})`,
 );
 if (opt.showExamples > 0) {
   console.log("\n[전사 예시: 내 화면에만 보세요. 저장·공유하지 마세요]");

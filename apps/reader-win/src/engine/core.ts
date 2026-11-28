@@ -6,7 +6,7 @@ import path from "node:path";
 import type { DeviceChoice, TranscribeResult, UsedDevice } from "../lib/api";
 import { deviceOrder } from "../lib/device";
 import { checkAudio, checkDtype, checkModelId } from "../lib/validate";
-import type { SpeechDtype } from "../../../../src/core/speech";
+import { collapseRepeats, whisperCallOptions, type SpeechDtype } from "../../../../src/core/speech";
 
 export interface EngineConfig {
   /** 모델 폴더들이 들어 있는 곳(<modelsDir>/<modelId>/…) */
@@ -90,13 +90,15 @@ export function createEngine(cfg: EngineConfig) {
 
   async function runOne(req: EngineRequest, device: UsedDevice): Promise<TranscribeResult> {
     const { loaded, loadSeconds } = await load(req.modelId, req.dtype, device);
-    // 언어 ko·transcribe 고정, 30초씩 나눠(겹침 5초) 처리
-    const callOpts = loaded.modelType === "whisper" ? { language: "korean", task: "transcribe", chunk_length_s: 30, stride_length_s: 5 } : {};
+    const audioSeconds = req.audio.length / 16000;
+    // 언어 ko·transcribe 고정, 30초씩 나눠(겹침 5초) 처리, 조각당 생성 길이 제한(반복 루프 방지)
+    const isWhisper = loaded.modelType === "whisper";
+    const callOpts = isWhisper ? whisperCallOptions(audioSeconds) : {};
     const t0 = performance.now();
     const res = await loaded.run(req.audio, callOpts);
     const seconds = (performance.now() - t0) / 1000;
-    const text = String(Array.isArray(res) ? res[0]?.text : res.text).trim();
-    const audioSeconds = req.audio.length / 16000;
+    const raw = String(Array.isArray(res) ? res[0]?.text : res.text).trim();
+    const text = isWhisper ? collapseRepeats(raw).text : raw;
     return {
       text,
       seconds: round(seconds, 3),
