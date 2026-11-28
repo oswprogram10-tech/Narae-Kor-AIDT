@@ -314,7 +314,7 @@ console.log(
   `| ${result.utterances} | ${result.audioSeconds} | ${result.cer} | ${result.wer} | ${result.falseAlarmEojeol} | ${result.falseAlarmUtterance} | ${result.rtf} | ${result.secPerMinuteAudio} | ${result.measuredMinuteSeconds ?? "-"} | ${result.loadSeconds} | ${result.maxRssMB} |`,
 );
 console.log(
-  `진단: 반복 ${guard ? "후처리가 바꾼" : "후처리를 했다면 바뀔"} 발화 ${diag.repeatCollapsedUtterances}/${sc.n} | 과잉 출력 발화 ${diag.overOutputUtterances}/${sc.n} | 끼워 넣은 어절 ${diag.insertedEojeols} | 과잉 출력 뺀 CER ${diag.cerWithoutOverOutput ?? "-"} (뺀 발화 ${keep.length})`,
+  `진단: 반복 ${guard ? "후처리가 바꾼" : "후처리를 했다면 바뀔"} 발화 ${diag.repeatCollapsedUtterances}/${sc.n} | 과잉 출력 발화 ${diag.overOutputUtterances}/${sc.n} | 끼워 넣은 어절 ${diag.insertedEojeols} | 과잉 출력 뺀 CER ${diag.cerWithoutOverOutput ?? "-"} (남은 발화 ${keep.length})`,
 );
 if (opt.showExamples > 0) {
   console.log("\n[전사 예시: 내 화면에만 보세요. 저장·공유하지 마세요]");
