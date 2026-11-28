@@ -20,3 +20,13 @@ export {
   type AttemptValidation,
   type ReadAloudAttemptInput,
 } from "./result";
+export {
+  buildAttemptPayload,
+  buildSelfAttemptPayload,
+  chooseReadAloudModel,
+  type AppInstalledModel,
+  type EngineRecord,
+  type ReadAloudAsrChoice,
+  type ReadAloudModelChoice,
+} from "./engine-choice";
+export { readAloudDisplay, type DisplayToken } from "./display";

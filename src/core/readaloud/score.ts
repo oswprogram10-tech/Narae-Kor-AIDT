@@ -20,6 +20,8 @@ export interface ReadingScore {
   unreadTail: number;
   /** 잰 읽기 시간(초) */
   seconds: number;
+  /** 원문 어절마다 컴퓨터가 들은 말(길이 total). 빠뜨린 어절은 undefined. 화면 설명용이고 저장하지 않는다. */
+  heard?: (string | undefined)[];
 }
 
 /**
@@ -47,6 +49,7 @@ export function scoreReading(input: { passageText: string; hypothesis: string; s
     accuracy: read > 0 ? correct / read : 0,
     unreadTail: tail,
     seconds,
+    heard: items.map((it) => it.hyp),
   };
 }
 
