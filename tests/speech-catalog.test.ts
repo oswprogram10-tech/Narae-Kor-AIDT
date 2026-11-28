@@ -12,6 +12,7 @@ import {
   speechModelFileUrl,
   speechModelFiles,
 } from "@/core/speech";
+import { SPEECH_TIER3_CPU_MAX_RTF, SPEECH_TIER3_OVER_TIER1 } from "@/core/speech/catalog";
 
 describe("음성 인식 모델 목록", () => {
   it("id가 겹치지 않고 폴더 이름으로 쓸 수 있다", () => {
@@ -75,10 +76,15 @@ describe("음성 인식 모델 목록", () => {
     expect(speechModelFiles(getSpeechModel("narae-asr-lite")!, "fp16")).toContain("onnx/encoder_model_fp16.onnx");
   });
 
-  it("3단계는 교사 기기 전용이고 GPU가 필요하며 q8과 fp16을 둘 다 둔다", () => {
+  it("3단계는 교사 기기 전용이고 GPU가 있으면 빠르고 없으면 설치형 앱 CPU 경로이며 q8과 fp16을 둘 다 둔다", () => {
     const pro = getSpeechModel("narae-asr-pro")!;
     expect(pro.audience).toBe("teacher-device");
-    expect(pro.requires).toEqual({ gpu: true, minVramGB: 4 });
+    expect(pro.requires).toEqual({
+      gpu: "preferred",
+      minVramGB: 4,
+      cpu: { native: true, minMemoryGB: 8, minCores: 6, maxRtf: SPEECH_TIER3_CPU_MAX_RTF },
+    });
+    expect(pro.sizeMB.q8).toBe(846);
     expect(pro.dtypes).toEqual(["q8", "fp16"]);
     for (const m of SPEECH_MODELS.filter((x) => x.tier < 3)) {
       expect(m.audience).toBe("student-device");
@@ -132,18 +138,90 @@ describe("chooseSpeechTier", () => {
 });
 
 describe("canUseTier3", () => {
-  it("GPU와 GPU 메모리 조건이 맞을 때만 켤 수 있다", () => {
+  const cpuOk = { native: true, memoryGB: 20, cores: 12 };
+
+  it("GPU와 GPU 메모리 조건이 맞으면 gpu 모드(빠름)", () => {
+    for (const vramGB of [4, 24]) {
+      const r = canUseTier3({ gpu: true, vramGB });
+      expect(r.available).toBe(true);
+      expect(r.mode).toBe("gpu");
+      expect(r.slow).toBeUndefined();
+      expect(r.estSecPerMinute).toBeUndefined();
+    }
+  });
+
+  it("GPU가 있어도 GPU 메모리가 충분하면 CPU 조건과 상관없이 gpu 모드", () => {
+    expect(canUseTier3({ gpu: true, vramGB: 8, native: false }).mode).toBe("gpu");
+  });
+
+  it("GPU 없음 + 설치형 + 메모리·코어 충분 → cpu 모드, 느리다고 안내", () => {
+    const r = canUseTier3(cpuOk);
+    expect(r.available).toBe(true);
+    expect(r.mode).toBe("cpu");
+    expect(r.slow).toBe(true);
+    expect(r.estSecPerMinute).toBeUndefined(); // tier1Rtf 를 모름
+    expect(r.reason).toContain("느려요");
+    expect(r.reason).toContain("30초쯤");
+    expect(r.reason).toMatch(/요\.$/);
+  });
+
+  it("tier1Rtf 로 1분 낭독 예상 시간을 계산한다(0.083 → 약 25초)", () => {
+    expect(SPEECH_TIER3_OVER_TIER1).toBe(5);
+    const r = canUseTier3({ ...cpuOk, tier1Rtf: 0.083 });
+    expect(r.available).toBe(true);
+    expect(r.estSecPerMinute).toBe(25);
+    expect(r.reason).toContain("약 25초");
+  });
+
+  it("너무 느리면 켤 수 없다(경계: 예상 RTF 0.6 이하)", () => {
+    const edge = SPEECH_TIER3_CPU_MAX_RTF / SPEECH_TIER3_OVER_TIER1;
+    expect(canUseTier3({ ...cpuOk, tier1Rtf: edge }).available).toBe(true);
+    const slow = canUseTier3({ ...cpuOk, tier1Rtf: edge + 0.01 });
+    expect(slow.available).toBe(false);
+    expect(slow.mode).toBeUndefined();
+    expect(slow.reason).toContain("너무 느려요");
+    expect(slow.reason).toContain("초");
+  });
+
+  it("브라우저(설치형 아님)는 GPU가 없으면 켤 수 없다", () => {
+    for (const probe of [{ memoryGB: 20, cores: 12 }, { native: false, memoryGB: 20, cores: 12 }]) {
+      const r = canUseTier3(probe);
+      expect(r.available).toBe(false);
+      expect(r.reason).toContain("설치형 앱");
+    }
+  });
+
+  it("메모리·코어를 모르거나 모자라면 켤 수 없다", () => {
+    expect(canUseTier3({ native: true, cores: 12 }).available).toBe(false);
+    expect(canUseTier3({ native: true, memoryGB: 7.9, cores: 12 }).available).toBe(false);
+    expect(canUseTier3({ native: true, memoryGB: 8, cores: 12 }).available).toBe(true);
+    expect(canUseTier3({ native: true, memoryGB: 20 }).available).toBe(false);
+    expect(canUseTier3({ native: true, memoryGB: 20, cores: 4 }).available).toBe(false);
+    expect(canUseTier3({ native: true, memoryGB: 20, cores: 6 }).available).toBe(true);
     expect(canUseTier3().available).toBe(false);
-    expect(canUseTier3({ gpu: false, vramGB: 24 }).available).toBe(false);
-    expect(canUseTier3({ gpu: true }).available).toBe(false); // 메모리를 모름
-    expect(canUseTier3({ gpu: true, vramGB: 3.9 }).available).toBe(false);
-    expect(canUseTier3({ gpu: true, vramGB: 4 }).available).toBe(true);
-    expect(canUseTier3({ gpu: true, vramGB: 24 }).available).toBe(true);
+  });
+
+  it("GPU 메모리가 모자라거나 모르지만 CPU 조건을 채우면 cpu 모드이고 까닭을 덧붙인다", () => {
+    const low = canUseTier3({ ...cpuOk, gpu: true, vramGB: 2 });
+    expect(low.available).toBe(true);
+    expect(low.mode).toBe("cpu");
+    expect(low.reason).toContain("4GB");
+    const unknown = canUseTier3({ ...cpuOk, gpu: true });
+    expect(unknown.mode).toBe("cpu");
+    expect(unknown.reason).toContain("GPU 메모리를 알 수 없어요");
+  });
+
+  it("GPU 메모리가 모자라고 CPU 조건도 못 채우면 까닭에 둘 다 나온다", () => {
+    const r = canUseTier3({ gpu: true, vramGB: 2 });
+    expect(r.available).toBe(false);
+    expect(r.reason).toContain("4GB");
+    expect(r.reason).toContain("설치형 앱");
   });
 
   it("까닭이 해요체로 나온다", () => {
-    expect(canUseTier3({ gpu: true, vramGB: 2 }).reason).toContain("4GB");
-    expect(canUseTier3({ gpu: true, vramGB: 8 }).reason).toMatch(/요\.$/);
+    for (const probe of [{ gpu: true, vramGB: 8 }, cpuOk, { ...cpuOk, tier1Rtf: 0.5 }, {}, { native: true }, { native: true, memoryGB: 20 }]) {
+      expect(canUseTier3(probe).reason).toMatch(/요\.$/);
+    }
   });
 });
 
